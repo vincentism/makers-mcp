@@ -2,13 +2,13 @@ import JSZip from "jszip";
 import { describe, expect, it, vi } from "vitest";
 
 import { handleRequest } from "../src/server.js";
-import { ACTIVE, ENV, callTool, mockFetch, ok } from "./helpers.js";
+import { ENV, ZONES_PAYLOAD, callTool, mockFetch, ok, zonesOf } from "./helpers.js";
 
 type ToolBody = { result: { isError?: boolean; content: { text: string }[] } };
 
-async function invoke(name: string, args: Record<string, unknown>, api: Record<string, unknown> = {}, upload?: never) {
-  const mock = mockFetch({ introspect: ACTIVE, api });
-  const res = await handleRequest(callTool(name, args), ENV, { fetch: mock.fetch, ...(upload ? { upload } : {}) });
+async function invoke(name: string, args: Record<string, unknown>, api: Record<string, unknown> = {}) {
+  const mock = mockFetch({ probe: ZONES_PAYLOAD, api });
+  const res = await handleRequest(callTool(name, args), ENV, { fetch: mock.fetch });
   const body = (await res.json()) as ToolBody;
   const apiCalls = mock.calls.filter((c) => c.url === ENV.MAKERS_API_BASE);
   return { res, body, apiCalls };
@@ -16,16 +16,26 @@ async function invoke(name: string, args: Record<string, unknown>, api: Record<s
 
 describe("工具参数映射", () => {
   it("token 原样带给 /v1", async () => {
-    const { apiCalls } = await invoke("list_workspaces", {});
-    expect(apiCalls[0]!.body).toEqual({ Action: "DescribePagesAuthorizedZones" });
-    expect(apiCalls[0]!.init.headers).toMatchObject({ Authorization: "Bearer mkat_good" });
+    const { apiCalls } = await invoke("list_projects", {});
+    expect(apiCalls.at(-1)!.init.headers).toMatchObject({ Authorization: "Bearer mkat_good" });
+  });
+
+  it("list_workspaces 复用验票结果，不再调 /v1", async () => {
+    const { body, apiCalls } = await invoke("list_workspaces", {});
+    expect(apiCalls.map((c) => c.body.Action)).toEqual(["DescribePagesAuthorizedZones"]);
+    expect(JSON.parse(body.result.content[0]!.text)).toEqual({ Zones: zonesOf(ZONES_PAYLOAD) });
   });
 
   it("workspace_id 映射到 ZoneId，不填时不传", async () => {
     const withZone = await invoke("list_projects", { workspace_id: "zone-a", limit: 5 });
-    expect(withZone.apiCalls[0]!.body).toEqual({ Action: "DescribePagesProjects", ZoneId: "zone-a", Offset: 0, Limit: 5 });
+    expect(withZone.apiCalls.at(-1)!.body).toEqual({
+      Action: "DescribePagesProjects",
+      ZoneId: "zone-a",
+      Offset: 0,
+      Limit: 5,
+    });
     const without = await invoke("list_projects", {});
-    expect(without.apiCalls[0]!.body).not.toHaveProperty("ZoneId");
+    expect(without.apiCalls.at(-1)!.body).not.toHaveProperty("ZoneId");
   });
 
   it.each([
@@ -39,7 +49,8 @@ describe("工具参数映射", () => {
   ])("%s", async (name, args, expected) => {
     const { apiCalls, body } = await invoke(name, { workspace_id: "zone-a", ...args });
     expect(body.result.isError).toBeFalsy();
-    expect(apiCalls[0]!.body).toEqual({ ZoneId: "zone-a", ...expected });
+    const business = apiCalls.filter((c) => c.body.Action !== "DescribePagesAuthorizedZones");
+    expect(business[0]!.body).toEqual({ ZoneId: "zone-a", ...expected });
   });
 
   it("平台业务错误作为工具错误返回，HTTP 仍是 200", async () => {
@@ -54,15 +65,20 @@ describe("工具参数映射", () => {
     expect(body.result.content[0]!.text).toContain("r9");
   });
 
-  it("网关非 token 错误（如 107）也作为工具错误返回", async () => {
-    const { res, body } = await invoke("list_workspaces", {}, { DescribePagesAuthorizedZones: { Code: 107, Message: "Action not allowed" } });
+  it("业务 Action 的网关非 token 错误（如 107）作为工具错误返回", async () => {
+    const { res, body } = await invoke(
+      "list_projects",
+      {},
+      { DescribePagesProjects: { Code: 107, Message: "Action not allowed" } },
+    );
     expect(res.status).toBe(200);
     expect(body.result.isError).toBe(true);
+    expect(body.result.content[0]!.text).toContain("Action not allowed");
   });
 
-  it("参数缺失时不调 /v1", async () => {
+  it("参数缺失时不调业务 Action", async () => {
     const { apiCalls, body } = await invoke("get_deployment_log", { project_id: "p1" });
-    expect(apiCalls).toHaveLength(0);
+    expect(apiCalls.filter((c) => c.body.Action !== "DescribePagesAuthorizedZones")).toHaveLength(0);
     expect(body.result.isError).toBe(true);
   });
 });
@@ -78,7 +94,7 @@ describe("deploy", () => {
   it("打 zip、上传到 TargetPath/artifact.zip、再创建部署", async () => {
     const upload = vi.fn(async () => {});
     const mock = mockFetch({
-      introspect: ACTIVE,
+      probe: ZONES_PAYLOAD,
       api: { DescribePagesCosTempToken: credentials, CreatePagesDeployment: ok({ DeploymentId: "d9" }) },
     });
     const res = await handleRequest(
@@ -97,7 +113,9 @@ describe("deploy", () => {
     expect(body.result.isError).toBeFalsy();
     expect(JSON.parse(body.result.content[0]!.text)).toEqual({ DeploymentId: "d9", ProjectId: "p1", Env: "Production" });
 
-    const apiBodies = mock.calls.filter((c) => c.url === ENV.MAKERS_API_BASE).map((c) => c.body);
+    const apiBodies = mock.calls
+      .filter((c) => c.body.Action !== "DescribePagesAuthorizedZones")
+      .map((c) => c.body);
     expect(apiBodies).toEqual([
       { Action: "DescribePagesCosTempToken", ZoneId: "zone-a", ProjectId: "p1" },
       {
@@ -121,7 +139,7 @@ describe("deploy", () => {
 
   it("拒绝越界路径，不申请上传凭据", async () => {
     const upload = vi.fn(async () => {});
-    const mock = mockFetch({ introspect: ACTIVE, api: { DescribePagesCosTempToken: credentials } });
+    const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { DescribePagesCosTempToken: credentials } });
     const res = await handleRequest(
       callTool("deploy", { project_id: "p1", files: [{ path: "../etc/passwd", content: "x" }] }),
       ENV,
@@ -129,7 +147,7 @@ describe("deploy", () => {
     );
     const body = (await res.json()) as ToolBody;
     expect(body.result.isError).toBe(true);
-    expect(mock.calls.filter((c) => c.url === ENV.MAKERS_API_BASE)).toHaveLength(0);
+    expect(mock.calls.filter((c) => c.body.Action !== "DescribePagesAuthorizedZones")).toHaveLength(0);
     expect(upload).not.toHaveBeenCalled();
   });
 });

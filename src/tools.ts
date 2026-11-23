@@ -3,7 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
 import { deployFiles, type Uploader } from "./deploy.js";
-import { MakersApiError, TokenRejectedError, type MakersApi } from "./makers-api.js";
+import { MakersApiError, MakersApiUnavailableError, TokenRejectedError, type MakersApi } from "./makers-api.js";
 
 const workspaceId = z
   .string()
@@ -34,22 +34,28 @@ const run = async (fn: () => Promise<unknown>): Promise<CallToolResult> => {
   try {
     return ok(await fn());
   } catch (error) {
-    // token 被网关拒绝时 MakersApi 已打上标记，外层会把整次响应改成 HTTP 401。
-    if (error instanceof TokenRejectedError) throw error;
+    // token 被网关拒绝或平台不可用时交给外层：整次响应分别改成 401 / 503。
+    if (error instanceof TokenRejectedError || error instanceof MakersApiUnavailableError) throw error;
     return fail(error);
   }
 };
 
 const envVars = z.array(z.object({ key: z.string().min(1), value: z.string() }));
 
-export function registerTools(server: McpServer, api: MakersApi, upload?: Uploader): void {
+export interface ToolOptions {
+  /** 验票时已经拿到的授权空间列表，list_workspaces 直接复用，避免同一请求里重复查询。 */
+  authorizedZones: Record<string, unknown>;
+  upload?: Uploader;
+}
+
+export function registerTools(server: McpServer, api: MakersApi, options: ToolOptions): void {
   server.registerTool(
     "list_workspaces",
     {
       description: "列出本次授权可以访问的 Makers 工作空间。",
       annotations: { readOnlyHint: true },
     },
-    () => run(() => api.call("DescribePagesAuthorizedZones")),
+    () => run(async () => options.authorizedZones),
   );
 
   server.registerTool(
@@ -168,7 +174,7 @@ export function registerTools(server: McpServer, api: MakersApi, upload?: Upload
             env: args.env ?? "Production",
             files: args.files,
           },
-          upload,
+          options.upload,
         ),
       ),
   );

@@ -6,8 +6,6 @@ export interface Config {
   issuer: string;
   /** 平台 API 地址，例如 https://pages-api.edgeone.ai/v1 */
   apiBase: string;
-  introspectClientId: string;
-  introspectClientSecret: string;
 }
 
 export type Env = Record<string, string | undefined>;
@@ -24,7 +22,5 @@ export function loadConfig(env: Env): Config {
     publicUrl: trimSlash(read("MAKERS_PUBLIC_URL")),
     issuer: trimSlash(read("MAKERS_ISSUER")),
     apiBase: read("MAKERS_API_BASE"),
-    introspectClientId: read("MAKERS_INTROSPECT_CLIENT_ID"),
-    introspectClientSecret: read("MAKERS_INTROSPECT_CLIENT_SECRET"),
   };
 }

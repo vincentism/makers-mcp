@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import { handleRequest } from "../src/server.js";
-import { ACTIVE, ENV, callTool, mcpRequest, mockFetch } from "./helpers.js";
+import { ENV, ZONES_PAYLOAD, callTool, mcpRequest, mockFetch } from "./helpers.js";
 
 const PRM_URL = "https://mcp.example.com/.well-known/oauth-protected-resource";
+
+const toolNames = async (response: Response) => {
+  const body = (await response.json()) as { result: { tools: { name: string }[] } };
+  return body.result.tools.map((t) => t.name);
+};
 
 describe("受保护资源元数据", () => {
   it("根路径和带后缀的变体都返回 PRM", async () => {
@@ -23,8 +28,11 @@ describe("受保护资源元数据", () => {
   it("资源带路径时 resource_metadata 按 RFC 9728 拼上路径", async () => {
     const { fetch } = mockFetch({});
     const env = { ...ENV, MAKERS_PUBLIC_URL: "https://mcp.example.com/mcp" };
-    const req = new Request("https://mcp.example.com/mcp", { method: "POST", body: "{}" });
-    const res = await handleRequest(req, env, { fetch });
+    const res = await handleRequest(
+      new Request("https://mcp.example.com/mcp", { method: "POST", body: "{}" }),
+      env,
+      { fetch },
+    );
     expect(res.status).toBe(401);
     expect(res.headers.get("WWW-Authenticate")).toContain(
       'resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp"',
@@ -32,8 +40,8 @@ describe("受保护资源元数据", () => {
   });
 });
 
-describe("鉴权", () => {
-  it("没有 token 返回 401 和 WWW-Authenticate，不调 introspect", async () => {
+describe("验票（DescribePagesAuthorizedZones）", () => {
+  it("没有 token 返回 401 和 WWW-Authenticate，不调 /v1", async () => {
     const { fetch, calls } = mockFetch({});
     const res = await handleRequest(mcpRequest("tools/list", {}, null), ENV, { fetch });
     expect(res.status).toBe(401);
@@ -41,23 +49,26 @@ describe("鉴权", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("introspect active:false 返回 401", async () => {
-    const { fetch, calls } = mockFetch({ introspect: { active: false } });
+  it.each([105, 106, 108])("网关 code %i 返回 401", async (code) => {
+    const { fetch } = mockFetch({ probe: { Code: code, Message: "token error" } });
     const res = await handleRequest(mcpRequest("tools/list", {}), ENV, { fetch });
     expect(res.status).toBe(401);
-    expect(res.headers.get("WWW-Authenticate")).toMatch(/^Bearer resource_metadata=/);
-    expect(calls[0]!.body).toMatchObject({ token: "mkat_good" });
-    expect(calls[0]!.init.headers).toMatchObject({ Authorization: `Basic ${Buffer.from("mcp:secret").toString("base64")}` });
+    expect(res.headers.get("WWW-Authenticate")).toContain(`resource_metadata="${PRM_URL}"`);
   });
 
-  it("aud 不是本服务时返回 401", async () => {
-    const { fetch } = mockFetch({ introspect: { ...ACTIVE, aud: "https://other.example.com" } });
+  it("HTTP 401 返回 401", async () => {
+    const { fetch } = mockFetch({ probe: new Response(JSON.stringify({}), { status: 401 }) });
     const res = await handleRequest(mcpRequest("tools/list", {}), ENV, { fetch });
     expect(res.status).toBe(401);
   });
 
-  it("introspect 网络失败或 5xx 返回 503，不要求重新授权", async () => {
-    for (const opts of [{ introspectThrows: true }, { introspectStatus: 500, introspect: {} }]) {
+  it("网络失败或 HTTP 5xx 返回 503，不要求重新授权", async () => {
+    const cases = [
+      { probe: new TypeError("fetch failed") },
+      { probe: new Response("{}", { status: 502 }) },
+      { probe: new Response("<html>gateway error</html>", { status: 200 }) },
+    ];
+    for (const opts of cases) {
       const { fetch } = mockFetch(opts);
       const res = await handleRequest(mcpRequest("tools/list", {}), ENV, { fetch });
       expect(res.status).toBe(503);
@@ -65,32 +76,49 @@ describe("鉴权", () => {
     }
   });
 
-  it("有效 token 可以列出工具，每次请求都 introspect（不缓存）", async () => {
-    const { fetch, calls } = mockFetch({ introspect: { ...ACTIVE, aud: "https://mcp.example.com/" } });
+  it("业务错误（如未开通）返回 403，不当成 token 失效", async () => {
+    const { fetch } = mockFetch({
+      probe: { Code: 0, Data: { Response: { RequestId: "r", Error: { Code: "FailedOperation", Message: "服务未开通" } } } },
+    });
+    const res = await handleRequest(mcpRequest("tools/list", {}), ENV, { fetch });
+    expect(res.status).toBe(403);
+    expect(res.headers.get("WWW-Authenticate")).toBeNull();
+    expect(await res.json()).toMatchObject({ error: "access_denied" });
+  });
+
+  it("有效 token 可以列出工具，每次请求都验票（不缓存）", async () => {
+    const { fetch, calls } = mockFetch({ probe: ZONES_PAYLOAD });
     for (let i = 0; i < 2; i++) {
       const res = await handleRequest(mcpRequest("tools/list", {}), ENV, { fetch });
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { result: { tools: { name: string }[] } };
-      expect(body.result.tools.map((t) => t.name)).toContain("list_workspaces");
+      expect(await toolNames(res)).toContain("list_workspaces");
     }
-    expect(calls.filter((c) => c.url.endsWith("/oauth/introspect"))).toHaveLength(2);
+    expect(calls.filter((c) => c.body.Action === "DescribePagesAuthorizedZones")).toHaveLength(2);
   });
 
-  it("/v1 返回 105 或 106 时整次响应改成 401", async () => {
-    for (const code of [105, 106]) {
-      const { fetch } = mockFetch({
-        introspect: ACTIVE,
-        api: { DescribePagesAuthorizedZones: { Code: code, Message: "token error" } },
-      });
-      const res = await handleRequest(callTool("list_workspaces"), ENV, { fetch });
-      expect(res.status).toBe(401);
-      expect(res.headers.get("WWW-Authenticate")).toContain(`resource_metadata="${PRM_URL}"`);
-    }
+  it("工具调用期间遇到 105 时整次响应改成 401", async () => {
+    const { fetch } = mockFetch({
+      probe: ZONES_PAYLOAD,
+      api: { DescribePagesProjects: { Code: 106, Message: "token expired" } },
+    });
+    const res = await handleRequest(callTool("list_projects", {}), ENV, { fetch });
+    expect(res.status).toBe(401);
+  });
+
+  it("工具调用期间平台 5xx 时整次响应改成 503", async () => {
+    const { fetch } = mockFetch({
+      probe: ZONES_PAYLOAD,
+      api: { DescribePagesProjects: new Response("{}", { status: 500 }) },
+    });
+    const res = await handleRequest(callTool("list_projects", {}), ENV, { fetch });
+    expect(res.status).toBe(503);
   });
 
   it("GET / 返回 405，未知路径 404", async () => {
     const { fetch } = mockFetch({});
     expect((await handleRequest(new Request("https://mcp.example.com/"), ENV, { fetch })).status).toBe(405);
-    expect((await handleRequest(new Request("https://mcp.example.com/x", { method: "POST" }), ENV, { fetch })).status).toBe(404);
+    expect(
+      (await handleRequest(new Request("https://mcp.example.com/x", { method: "POST" }), ENV, { fetch })).status,
+    ).toBe(404);
   });
 });
