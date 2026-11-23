@@ -1,0 +1,114 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+
+import {
+  IntrospectionUnavailableError,
+  PRM_PATH,
+  bearerToken,
+  introspect,
+  protectedResourceMetadata,
+  unauthorized,
+  type FetchFn,
+} from "./auth.js";
+import { loadConfig, type Env } from "./config.js";
+import type { Uploader } from "./deploy.js";
+import { MakersApi } from "./makers-api.js";
+import { registerTools } from "./tools.js";
+
+export interface Dependencies {
+  fetch?: FetchFn;
+  upload?: Uploader;
+}
+
+const json = (data: unknown, status = 200, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json", ...headers },
+  });
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, Mcp-Protocol-Version",
+  "Access-Control-Expose-Headers": "WWW-Authenticate",
+};
+
+const withCors = (response: Response): Response => {
+  const headers = new Headers(response.headers);
+  for (const [k, v] of Object.entries(CORS_HEADERS)) headers.set(k, v);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+};
+
+/**
+ * 入口（Web 标准 Request → Response），云函数与本地开发共用。
+ * 路由：
+ *   GET  /.well-known/oauth-protected-resource[/...]  受保护资源元数据（RFC 9728）
+ *   POST /                                           MCP Streamable HTTP（无状态）
+ */
+export async function handleRequest(request: Request, env: Env, deps: Dependencies = {}): Promise<Response> {
+  return withCors(await route(request, env, deps));
+}
+
+async function route(request: Request, env: Env, deps: Dependencies): Promise<Response> {
+  const config = loadConfig(env);
+  const fetchFn = deps.fetch ?? fetch;
+  const { pathname } = new URL(request.url);
+
+  if (request.method === "OPTIONS") return new Response(null, { status: 204 });
+
+  if (pathname === PRM_PATH || pathname.startsWith(`${PRM_PATH}/`)) {
+    if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, { Allow: "GET" });
+    return json(protectedResourceMetadata(config), 200, { "Cache-Control": "public, max-age=3600" });
+  }
+
+  const mcpPath = new URL(config.publicUrl).pathname.replace(/\/+$/, "") || "/";
+  if ((pathname.replace(/\/+$/, "") || "/") !== mcpPath) return json({ error: "not_found" }, 404);
+
+  // 无状态模式：没有 SSE 推送流，也没有会话可删。
+  if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405, { Allow: "POST" });
+
+  const token = bearerToken(request);
+  if (!token) return unauthorized(config);
+
+  let info;
+  try {
+    info = await introspect(token, config, fetchFn);
+  } catch (error) {
+    if (error instanceof IntrospectionUnavailableError) {
+      return json({ error: "temporarily_unavailable", error_description: "authorization server unavailable" }, 503, {
+        "Retry-After": "5",
+      });
+    }
+    throw error;
+  }
+  if (!info) return unauthorized(config, "The access token is invalid or expired");
+
+  const api = new MakersApi(config.apiBase, token, fetchFn);
+  const server = new McpServer({ name: "edgeone-makers", version: "0.1.0" });
+  registerTools(server, api, deps.upload);
+  const transport = new WebStandardStreamableHTTPServerTransport({
+    sessionIdGenerator: undefined,
+    // 整个结果算完再返回，这样工具里遇到 token 被拒时还能把整次响应改成 401。
+    enableJsonResponse: true,
+  });
+  await server.connect(transport);
+  try {
+    const response = await transport.handleRequest(request, {
+      authInfo: {
+        token,
+        clientId: info.clientId,
+        scopes: info.scopes,
+        ...(info.expiresAt !== undefined ? { expiresAt: info.expiresAt } : {}),
+        extra: { subject: info.subject },
+      },
+    });
+    if (api.tokenRejected) {
+      await response.body?.cancel();
+      return unauthorized(config, "The access token was rejected by the Makers API");
+    }
+    return response;
+  } finally {
+    await transport.close();
+    await server.close();
+  }
+}
