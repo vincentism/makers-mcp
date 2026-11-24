@@ -44,10 +44,14 @@ async function readBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** /api/makers-oauth/* → 测试 cgi：只转 Cookie、x-csrfcode、content-type，不回传 Set-Cookie */
+/**
+ * /api/makers-oauth/* → 测试 cgi：只转 Cookie、x-csrfcode、User-Agent、content-type，不回传 Set-Cookie。
+ * User-Agent 必须原样转：CAM 的 SaaS token 绑定登录时的浏览器 UA（cgi 校验时传 ClientUA），换了 UA 会被判失效。
+ */
 async function proxyConsent(req: IncomingMessage, res: ServerResponse, path: string) {
   const headers: Record<string, string> = { "content-type": req.headers["content-type"] ?? "application/json" };
   if (req.headers.cookie) headers.cookie = req.headers.cookie;
+  if (req.headers["user-agent"]) headers["user-agent"] = req.headers["user-agent"];
   const csrf = req.headers["x-csrfcode"];
   if (typeof csrf === "string") headers["x-csrfcode"] = csrf;
   const upstream = await fetch(`${CGI}${path}`, {
