@@ -1,0 +1,9 @@
+{
+  "client_id": "https://makers-oauth-e2e-client-yqbdinpr.edgeone.dev/client.json",
+  "client_name": "Makers OAuth E2E Test Client",
+  "client_uri": "https://makers-oauth-e2e-client-yqbdinpr.edgeone.dev/",
+  "redirect_uris": ["http://127.0.0.1/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none"
+}

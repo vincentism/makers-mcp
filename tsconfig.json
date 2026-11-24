@@ -8,5 +8,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src", "cloud-functions", "test", "vitest.config.ts"]
+  "include": ["src", "cloud-functions", "test", "scripts", "vitest.config.ts"]
 }

@@ -1,0 +1,110 @@
+/**
+ * Makers OAuth + makers-mcp 端到端联调脚本（测试环境）。
+ *
+ * 用法：npx tsx scripts/e2e.ts
+ *   1. 打印授权链接，在浏览器打开 → 登录 → 勾选空间 → 允许
+ *   2. 浏览器回跳到本机 127.0.0.1:<port>/callback，脚本用 code + PKCE 换 token
+ *   3. 用 access token 调 MCP：initialize、tools/list、list_workspaces、list_projects
+ *   4. refresh 一次，确认旧 refresh 失效
+ *
+ * 环境变量（都有测试环境默认值）：E2E_ISSUER、E2E_MCP_URL、E2E_CLIENT_ID
+ */
+import { createHash, randomBytes } from "node:crypto";
+import { createServer } from "node:http";
+
+const ISSUER = process.env.E2E_ISSUER ?? "https://test-api.edgeone.ai";
+const MCP_URL = process.env.E2E_MCP_URL ?? "https://makers-mcp-r8eohjcs.edgeone.dev";
+const CLIENT_ID = process.env.E2E_CLIENT_ID ?? "https://makers-oauth-e2e-client-yqbdinpr.edgeone.dev/client.json";
+
+const b64url = (buf: Buffer) => buf.toString("base64url");
+const verifier = b64url(randomBytes(32));
+const challenge = b64url(createHash("sha256").update(verifier).digest());
+const state = b64url(randomBytes(16));
+
+async function waitForCode(): Promise<{ code: string; redirectUri: string }> {
+  return new Promise((resolve, reject) => {
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname !== "/callback") {
+        res.writeHead(404).end();
+        return;
+      }
+      const error = url.searchParams.get("error");
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(error ? `授权失败：${error}` : "授权完成，可以关闭此页");
+      server.close();
+      if (error) return reject(new Error(`${error}: ${url.searchParams.get("error_description") ?? ""}`));
+      if (url.searchParams.get("state") !== state) return reject(new Error("state 不匹配"));
+      if (url.searchParams.get("iss") !== ISSUER) return reject(new Error(`iss 不匹配：${url.searchParams.get("iss")}`));
+      resolve({ code: url.searchParams.get("code") ?? "", redirectUri });
+    });
+    let redirectUri = "";
+    server.listen(0, "127.0.0.1", () => {
+      const port = (server.address() as { port: number }).port;
+      redirectUri = `http://127.0.0.1:${port}/callback`;
+      const authorize = new URL(`${ISSUER}/oauth/authorize`);
+      authorize.search = new URLSearchParams({
+        response_type: "code",
+        client_id: CLIENT_ID,
+        redirect_uri: redirectUri,
+        state,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        resource: MCP_URL,
+        scope: "workspaces",
+      }).toString();
+      console.log(`\n在浏览器打开：\n${authorize}\n`);
+    });
+  });
+}
+
+async function token(params: Record<string, string>) {
+  const res = await fetch(`${ISSUER}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: CLIENT_ID, ...params }),
+  });
+  const body = (await res.json()) as Record<string, unknown>;
+  return { status: res.status, body };
+}
+
+let rpcId = 0;
+async function mcp(accessToken: string, method: string, params: unknown = {}) {
+  const res = await fetch(`${MCP_URL}/`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${accessToken}`,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": "2025-11-25",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params }),
+  });
+  const text = await res.text();
+  return { status: res.status, body: text ? JSON.parse(text) : null };
+}
+
+const show = (label: string, value: unknown) => console.log(`\n== ${label}\n${JSON.stringify(value, null, 2)}`);
+
+const { code, redirectUri } = await waitForCode();
+const first = await token({ grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier });
+show("code 换 token", { status: first.status, ...first.body, access_token: "(略)", refresh_token: "(略)" });
+if (first.status !== 200) process.exit(1);
+const access = String(first.body.access_token);
+const refresh = String(first.body.refresh_token);
+
+show("code 重放（应被拒并撤销授权，放在最后单独测）", "跳过");
+
+show("initialize", await mcp(access, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "e2e", version: "0" } }));
+const tools = await mcp(access, "tools/list");
+show("tools/list", tools.body?.result?.tools?.map((t: { name: string }) => t.name) ?? tools);
+const workspaces = await mcp(access, "tools/call", { name: "list_workspaces", arguments: {} });
+show("list_workspaces", workspaces);
+show("list_projects（不指定空间）", await mcp(access, "tools/call", { name: "list_projects", arguments: {} }));
+
+const second = await token({ grant_type: "refresh_token", refresh_token: refresh });
+show("refresh", { status: second.status, error: second.body.error, ok: Boolean(second.body.access_token) });
+show("新 access token 调 list_workspaces", (await mcp(String(second.body.access_token), "tools/call", { name: "list_workspaces", arguments: {} })).status);
+show("旧 access token 仍可用（refresh 不撤销旧 access）", (await mcp(access, "tools/list")).status);
+const reuse = await token({ grant_type: "refresh_token", refresh_token: refresh });
+show("旧 refresh 重放（应 invalid_grant，并撤销整个授权）", { status: reuse.status, error: reuse.body.error });
+show("重放后新 access token（应 401）", (await mcp(String(second.body.access_token), "tools/list")).status);
