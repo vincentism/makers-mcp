@@ -110,7 +110,6 @@ if (first.status !== 200) process.exit(1);
 const access = String(first.body.access_token);
 const refresh = String(first.body.refresh_token);
 
-show("code 重放（应被拒并撤销授权，放在最后单独测）", "跳过");
 
 show("initialize", await mcp(access, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "e2e", version: "0" } }));
 const tools = await mcp(access, "tools/list");
@@ -119,6 +118,40 @@ const workspaces = await mcp(access, "tools/call", { name: "list_workspaces", ar
 show("list_workspaces", workspaces);
 show("list_projects（不指定空间）", await mcp(access, "tools/call", { name: "list_projects", arguments: {} }));
 
+// ---- 业务工具：建项目 → 两次部署 → 查部署与日志 → 回滚 → 环境变量
+const call = async (name: string, args: Record<string, unknown> = {}) => {
+  const r = await mcp(access, "tools/call", { name, arguments: args });
+  const text = r.body?.result?.content?.[0]?.text ?? "";
+  let data: unknown = text;
+  try { data = JSON.parse(text); } catch { /* 错误信息是纯文本 */ }
+  return { status: r.status, isError: Boolean(r.body?.result?.isError), data };
+};
+const projectName = `e2e-oauth-${Date.now().toString(36)}`;
+const created = await call("create_project", { name: projectName });
+show(`create_project ${projectName}`, created);
+const projectId = (created.data as { ProjectId?: string })?.ProjectId;
+if (projectId) {
+  const page = (n: number) => [{ path: "index.html", content: `<h1>makers oauth e2e #${n}</h1>` }];
+  const d1 = await call("deploy", { project_id: projectId, files: page(1) });
+  show("deploy #1", d1);
+  const d2 = await call("deploy", { project_id: projectId, files: page(2) });
+  show("deploy #2", d2);
+  const list = await call("list_deployments", { project_id: projectId });
+  show("list_deployments", list);
+  const firstId = (d1.data as { DeploymentId?: string })?.DeploymentId;
+  if (firstId) {
+    show("get_deployment_log #1", await call("get_deployment_log", { project_id: projectId, deployment_id: firstId }));
+    show("rollback_deployment → #1", await call("rollback_deployment", { project_id: projectId, deployment_id: firstId }));
+  }
+  show("set_env_vars", await call("set_env_vars", { project_id: projectId, env_vars: [{ key: "E2E_KEY", value: "v1" }] }));
+  show("get_env_vars", await call("get_env_vars", { project_id: projectId }));
+  show("delete_env_vars", await call("delete_env_vars", { project_id: projectId, keys: ["E2E_KEY"] }));
+}
+
+// ---- 越权：未授权的空间、不存在的项目（应被 ef-api PagesAppAuthGuard 拒绝）
+show("越权：未授权空间 zone-not-granted", await call("list_projects", { workspace_id: "zone-not-granted" }));
+show("越权：不属于授权空间的项目", await call("list_deployments", { project_id: "makers-not-mine" }));
+
 const second = await token({ grant_type: "refresh_token", refresh_token: refresh });
 show("refresh", { status: second.status, error: second.body.error, ok: Boolean(second.body.access_token) });
 show("新 access token 调 list_workspaces", (await mcp(String(second.body.access_token), "tools/call", { name: "list_workspaces", arguments: {} })).status);
@@ -126,3 +159,6 @@ show("旧 access token 仍可用（refresh 不撤销旧 access）", (await mcp(a
 const reuse = await token({ grant_type: "refresh_token", refresh_token: refresh });
 show("旧 refresh 重放（应 invalid_grant，并撤销整个授权）", { status: reuse.status, error: reuse.body.error });
 show("重放后新 access token（应 401）", (await mcp(String(second.body.access_token), "tools/list")).status);
+
+const replay = await token({ grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier });
+show("code 重放（应 invalid_grant）", { status: replay.status, error: replay.body.error });
