@@ -62,6 +62,14 @@ async function route(request: Request, env: Env, deps: Dependencies): Promise<Re
   const token = bearerToken(request);
   if (!token) return unauthorized(config);
 
+  // 先自己读完请求体再交给 SDK（parsedBody）：SDK 的流式读取在 Makers Cloud Functions 上读不到 body
+  let parsedBody: unknown;
+  try {
+    parsedBody = JSON.parse(await request.text());
+  } catch {
+    return json({ jsonrpc: "2.0", error: { code: -32700, message: "Parse error: Invalid JSON" }, id: null }, 400);
+  }
+
   const api = new MakersApi(config.apiBase, token, fetchFn);
 
   // 验票：拿 token 调一次 /v1。成功即有效，结果复用给 list_workspaces。
@@ -89,7 +97,7 @@ async function route(request: Request, env: Env, deps: Dependencies): Promise<Re
   });
   await server.connect(transport);
   try {
-    const response = await transport.handleRequest(request);
+    const response = await transport.handleRequest(request, { parsedBody });
     // 工具回调里抛出的错误会被 MCP SDK 转成 JSON-RPC 错误，只能靠标记把整次响应改写。
     if (api.tokenRejected) {
       await response.body?.cancel();

@@ -67,6 +67,8 @@ describe("验票（DescribePagesAuthorizedZones）", () => {
       { probe: new TypeError("fetch failed") },
       { probe: new Response("{}", { status: 502 }) },
       { probe: new Response("<html>gateway error</html>", { status: 200 }) },
+      // trtc-cgi 内部错误：没有 Code、也没有 Response
+      { probe: { Message: "inner error", RequestId: "r" } },
     ];
     for (const opts of cases) {
       const { fetch } = mockFetch(opts);
@@ -74,6 +76,18 @@ describe("验票（DescribePagesAuthorizedZones）", () => {
       expect(res.status).toBe(503);
       expect(res.headers.get("WWW-Authenticate")).toBeNull();
     }
+  });
+
+  it("请求体不是 JSON 时返回 400，不调 /v1", async () => {
+    const { fetch, calls } = mockFetch({});
+    const req = new Request(`${ENV.MAKERS_PUBLIC_URL}/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer mkat_good" },
+      body: "{not json",
+    });
+    const res = await handleRequest(req, ENV, { fetch });
+    expect(res.status).toBe(400);
+    expect(calls).toHaveLength(0);
   });
 
   it("业务错误（如未开通）返回 403，不当成 token 失效", async () => {

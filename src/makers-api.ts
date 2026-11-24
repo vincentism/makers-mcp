@@ -71,8 +71,17 @@ export class MakersApi {
       this.unavailable = true;
       throw new MakersApiUnavailableError(`平台返回了无法解析的响应（HTTP ${response.status}）`);
     }
-    const payload = isRecord(body.Data) && isRecord(body.Data.Response) ? body.Data.Response : isRecord(body.Response) ? body.Response : {};
-    const error = isRecord(payload.Error) ? payload.Error : undefined;
+    if (response.status === 401) {
+      this.tokenRejected = true;
+      throw new TokenRejectedError("token rejected");
+    }
+    const payload = isRecord(body.Data) && isRecord(body.Data.Response) ? body.Data.Response : isRecord(body.Response) ? body.Response : undefined;
+    // 既没有网关 Code、也没有 Response：网关内部错误（如 {"Message":"inner error"}），不能当成成功
+    if (!payload && (body.Code === undefined || body.Code === null)) {
+      this.unavailable = true;
+      throw new MakersApiUnavailableError(String(body.Message ?? `平台返回了未知格式的响应（HTTP ${response.status}）`));
+    }
+    const error = payload && isRecord(payload.Error) ? payload.Error : undefined;
 
     // 网关层 code：可能是顶层 Code，也可能落在 Response.Error 里。
     const gatewayCode = body.Code ?? error?.Code;
@@ -84,14 +93,14 @@ export class MakersApi {
       throw new MakersApiError(
         String(body.Message ?? error?.Message ?? `平台错误 ${gatewayCode}`),
         gatewayCode as number,
-        (body.RequestId ?? payload.RequestId) as string,
+        (body.RequestId ?? payload?.RequestId) as string,
       );
     }
     if (error) {
       throw new MakersApiError(
         String(error.Message ?? "平台业务错误"),
         error.Code as string,
-        payload.RequestId as string,
+        payload?.RequestId as string,
       );
     }
     if (response.status === 401) {
@@ -101,7 +110,7 @@ export class MakersApi {
     if (!response.ok) {
       throw new MakersApiError(`平台返回 HTTP ${response.status}`, undefined);
     }
-    const { RequestId: _requestId, ...rest } = payload;
+    const { RequestId: _requestId, ...rest } = payload ?? {};
     return rest;
   }
 }

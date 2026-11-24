@@ -1,0 +1,1 @@
+EdgeOne Makers MCP server. Connect your MCP client to POST /.
