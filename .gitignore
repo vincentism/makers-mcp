@@ -4,3 +4,4 @@ dist/
 .env.*
 .edgeone/
 coverage/
+.local/

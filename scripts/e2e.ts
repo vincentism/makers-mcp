@@ -2,12 +2,14 @@
  * Makers OAuth + makers-mcp 端到端联调脚本（测试环境）。
  *
  * 用法：npx tsx scripts/e2e.ts
- *   1. 打印授权链接，在浏览器打开 → 登录 → 勾选空间 → 允许
+ *   1. 脚本向授权服务器发起 authorize，拿到同意页地址；设置了 E2E_CONSENT_BASE 时把同意页换成本地
+ *      （见 scripts/consent-proxy.ts），打印出来在浏览器打开 → 勾选空间 → 允许
  *   2. 浏览器回跳到本机 127.0.0.1:<port>/callback，脚本用 code + PKCE 换 token
  *   3. 用 access token 调 MCP：initialize、tools/list、list_workspaces、list_projects
  *   4. refresh 一次，确认旧 refresh 失效
  *
- * 环境变量（都有测试环境默认值）：E2E_ISSUER、E2E_MCP_URL、E2E_CLIENT_ID
+ * 环境变量（都有测试环境默认值）：E2E_ISSUER、E2E_MCP_URL、E2E_CLIENT_ID；
+ * E2E_CONSENT_BASE（如 http://localhost:8787，不设则用授权服务器配置的同意页）
  */
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
@@ -15,6 +17,7 @@ import { createServer } from "node:http";
 const ISSUER = process.env.E2E_ISSUER ?? "https://test-api.edgeone.ai";
 const MCP_URL = process.env.E2E_MCP_URL ?? "https://makers-mcp-r8eohjcs.edgeone.dev";
 const CLIENT_ID = process.env.E2E_CLIENT_ID ?? "https://makers-oauth-e2e-client-yqbdinpr.edgeone.dev/client.json";
+const CONSENT_BASE = process.env.E2E_CONSENT_BASE;
 
 const b64url = (buf: Buffer) => buf.toString("base64url");
 const verifier = b64url(randomBytes(32));
@@ -38,7 +41,7 @@ async function waitForCode(): Promise<{ code: string; redirectUri: string }> {
       resolve({ code: url.searchParams.get("code") ?? "", redirectUri });
     });
     let redirectUri = "";
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(0, "127.0.0.1", async () => {
       const port = (server.address() as { port: number }).port;
       redirectUri = `http://127.0.0.1:${port}/callback`;
       const authorize = new URL(`${ISSUER}/oauth/authorize`);
@@ -52,7 +55,22 @@ async function waitForCode(): Promise<{ code: string; redirectUri: string }> {
         resource: MCP_URL,
         scope: "workspaces",
       }).toString();
-      console.log(`\n在浏览器打开：\n${authorize}\n`);
+      // 由脚本自己请求 authorize，拿到同意页地址（302 Location），必要时换成本地同意页
+      const res = await fetch(authorize, { redirect: "manual" });
+      const location = res.headers.get("location");
+      if (res.status !== 302 || !location) {
+        reject(new Error(`authorize 未跳转到同意页：HTTP ${res.status} ${await res.text()}`));
+        server.close();
+        return;
+      }
+      const consent = new URL(location);
+      if (new URL(location).searchParams.get("error")) {
+        reject(new Error(`authorize 返回错误：${location}`));
+        server.close();
+        return;
+      }
+      const page = CONSENT_BASE ? new URL(consent.pathname + consent.search, CONSENT_BASE).toString() : location;
+      console.log(`\n在浏览器打开同意页：\n${page}\n`);
     });
   });
 }
