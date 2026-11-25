@@ -1,7 +1,7 @@
 /**
  * 多空间授权端到端联调（测试环境）。需要测试账号至少有两个空间。
  *
- * 用法：E2E_CONSENT_BASE=http://localhost:8787 npx tsx scripts/e2e-multizone.ts
+ * 用法：npx tsx scripts/e2e-multizone.ts
  *   第一次同意：勾选两个空间（A = E2E_ZONE_A，B = 另一个）
  *   第二次同意：只勾 A —— 验证重新授权后，第一次拿到的 token 立刻访问不到 B
  *

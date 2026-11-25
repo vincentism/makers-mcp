@@ -9,7 +9,6 @@ export const ISSUER = process.env.E2E_ISSUER ?? "https://test-api.edgeone.ai";
 export const MCP_URL = process.env.E2E_MCP_URL ?? "https://makers-mcp-r8eohjcs.edgeone.dev";
 export const CLIENT_ID =
   process.env.E2E_CLIENT_ID ?? "https://makers-oauth-e2e-client-yqbdinpr.edgeone.dev/client.json";
-const CONSENT_BASE = process.env.E2E_CONSENT_BASE;
 
 export interface Authorization {
   code: string;
@@ -18,7 +17,7 @@ export interface Authorization {
 }
 
 /**
- * 发起一次授权：脚本自己请求 authorize 拿到同意页地址（必要时换成本地同意页），打印给用户，
+ * 发起一次授权：脚本自己请求 authorize 拿到同意页地址，打印给用户，
  * 等浏览器回跳本机拿到 code。hint 会一起打印，提示用户这一次该勾哪些空间。
  */
 export function authorizeInBrowser(hint: string): Promise<Authorization> {
@@ -65,9 +64,7 @@ export function authorizeInBrowser(hint: string): Promise<Authorization> {
         reject(new Error(`authorize 未跳转到同意页：HTTP ${res.status} ${location ?? (await res.text())}`));
         return;
       }
-      const consent = new URL(location);
-      const page = CONSENT_BASE ? new URL(consent.pathname + consent.search, CONSENT_BASE).toString() : location;
-      console.log(`\n【${hint}】在浏览器打开同意页：\n${page}\n`);
+      console.log(`\n【${hint}】在已登录 test.edgeone.ai 的浏览器里打开同意页：\n${location}\n`);
     });
   });
 }
