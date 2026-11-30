@@ -5,7 +5,7 @@
  *   1. 脚本发起 authorize，打印同意页地址；在已登录 test.edgeone.ai 的浏览器里打开 → 只勾一个空间 → 允许
  *   2. 浏览器回跳本机，脚本用 code + PKCE 换 token
  *   3. 用 access token 调 MCP：建项目、两次部署、查部署与日志、回滚、环境变量、越权
- *   4. refresh 轮换；旧 refresh 重放撤销整个授权；code 重放被拒
+ *   4. refresh 轮换；30 秒内并发刷新放行；超过宽限期的旧 refresh 重放撤销这次登录（session）；code 重放被拒
  *
  * 环境变量见 scripts/e2e-lib.ts（都有测试环境默认值）。多空间见 scripts/e2e-multizone.ts。
  */
@@ -17,6 +17,7 @@ check("code 换 token", first.status === 200, first.status === 200 ? undefined :
 if (first.status !== 200) finish();
 const access = String(first.body.access_token);
 const refresh = String(first.body.refresh_token);
+check("token 是新格式（前缀 + 站点位 + 随机串 + 校验位）", /^mkat_[01][0-9A-Za-z]{49}$/.test(access) && /^mkrt_[01][0-9A-Za-z]{49}$/.test(refresh));
 
 const init = await mcp(access, "initialize", {
   protocolVersion: "2025-11-25",
@@ -70,9 +71,13 @@ const second = await token({ grant_type: "refresh_token", refresh_token: refresh
 check("refresh 换新 token", second.status === 200 && Boolean(second.body.access_token), second.body);
 const fresh = String(second.body.access_token);
 check("新 access token 可用", (await mcp(fresh, "tools/list")).status === 200);
+// 30 秒宽限期内再次使用旧 refresh：按并发刷新处理，不算重放（ef-api REFRESH_REUSE_GRACE）
+const concurrent = await token({ grant_type: "refresh_token", refresh_token: refresh });
+check("宽限期内并发刷新 → 200", concurrent.status === 200, concurrent.body);
+await new Promise((r) => setTimeout(r, 31_000));
 const reuse = await token({ grant_type: "refresh_token", refresh_token: refresh });
-check("旧 refresh 重放 → invalid_grant", reuse.status === 400 && reuse.body.error === "invalid_grant", reuse.body);
-check("重放后整个授权被撤销：新 access token → 401", (await mcp(fresh, "tools/list")).status === 401);
+check("超过宽限期的旧 refresh 重放 → invalid_grant", reuse.status === 400 && reuse.body.error === "invalid_grant", reuse.body);
+check("重放后这次登录（session）被撤销：新 access token → 401", (await mcp(fresh, "tools/list")).status === 401);
 const replay = await exchange(auth);
 check("code 重放 → invalid_grant", replay.body.error === "invalid_grant", replay.body);
 
