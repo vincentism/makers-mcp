@@ -23,9 +23,9 @@ const isRecord = (v: unknown): v is Json => typeof v === "object" && v !== null 
 
 /**
  * 调 pages-api /v1：POST {apiBase}，Bearer token，body {Action, ...}。
- * 响应形态（notes/api-token.md §7）：
+ * 响应形态（鉴权在 trtc-cgi，rtc-portal-platform 仓库 feature/cgi 分支 packages/trtc-cgi）：
  *   - 成功：{Code:0, Data:{Response:{...,RequestId}}}
- *   - 网关拒绝：{Code:105|106|108, Message}（trtc-cgi config/APITokenErrorCode.js → errorDefine.js）
+ *   - 网关拒绝：{Code:105|106|108, Message}（trtc-cgi src/config/APITokenErrorCode.js → errorDefine.js）
  *   - 业务错误：{Code:0, Data:{Response:{Error:{Code,Message}}}} 或 {Response:{Error:{Code,Message}}}
  */
 export class MakersApi {

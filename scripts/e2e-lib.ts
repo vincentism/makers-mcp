@@ -1,6 +1,8 @@
 /**
  * e2e 脚本的公共部分：浏览器授权（本机回调 + PKCE）、换 token、调 MCP。
- * 环境变量见 scripts/e2e.ts。
+ * 环境变量（见 .env.example）：E2E_ISSUER、E2E_MCP_URL、E2E_CLIENT_ID。
+ * 默认值是国际站测试环境，以及 xindeli 测试账号里部署的 makers-mcp 和 CIMD 测试客户端（scripts/e2e-client）；
+ * 账号迁走后改成自己部署的地址。
  */
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";

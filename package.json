@@ -5,12 +5,14 @@
   "description": "EdgeOne Makers MCP server（OAuth 资源服务器，部署到 Makers Cloud Functions）",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
-    "dev": "tsx src/dev-server.ts",
+    "dev": "tsx --env-file-if-exists=.env src/dev-server.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e": "tsx --env-file-if-exists=.env scripts/e2e.ts",
+    "e2e:multizone": "tsx --env-file-if-exists=.env scripts/e2e-multizone.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

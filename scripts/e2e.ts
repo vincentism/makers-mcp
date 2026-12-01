@@ -1,7 +1,7 @@
 /**
  * Makers OAuth + makers-mcp 端到端联调脚本（测试环境，单空间）。
  *
- * 用法：npx tsx scripts/e2e.ts
+ * 用法：npm run e2e
  *   1. 脚本发起 authorize，打印同意页地址；在已登录 test.edgeone.ai 的浏览器里打开 → 只勾一个空间 → 允许
  *   2. 浏览器回跳本机，脚本用 code + PKCE 换 token
  *   3. 用 access token 调 MCP：建项目、两次部署、查部署与日志、回滚、环境变量、越权

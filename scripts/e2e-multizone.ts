@@ -1,18 +1,24 @@
 /**
  * 多空间授权端到端联调（测试环境）。需要测试账号至少有两个空间。
  *
- * 用法：npx tsx scripts/e2e-multizone.ts
+ * 用法：npm run e2e:multizone
  *   第一次同意：勾选两个空间（A = E2E_ZONE_A，B = 另一个）
  *   第二次同意：只勾 A —— 验证重新授权后，第一次拿到的 token 立刻访问不到 B
  *
- * 环境变量：E2E_ZONE_A（默认 zone-3wxiewyyll38）、E2E_ROLLBACK_PROJECT / E2E_ROLLBACK_DEPLOYMENT
- *（A 空间里已有的项目和它的第一次部署，用来补测回滚）
+ * 必填环境变量（都是你自己测试账号里的资源，见 .env.example）：
+ *   E2E_ZONE_A                                     空间 A
+ *   E2E_ROLLBACK_PROJECT / E2E_ROLLBACK_DEPLOYMENT A 里已有的项目和它的一次历史部署，用来补测回滚
  */
 import { authorizeInBrowser, callTool, check, exchange, finish, show } from "./e2e-lib.js";
 
-const ZONE_A = process.env.E2E_ZONE_A ?? "zone-3wxiewyyll38";
-const ROLLBACK_PROJECT = process.env.E2E_ROLLBACK_PROJECT ?? "makers-5xszftlikpo5";
-const ROLLBACK_DEPLOYMENT = process.env.E2E_ROLLBACK_DEPLOYMENT ?? "dp1nlz47dxci";
+const required = (name: string): string => {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`缺少环境变量 ${name}（见 .env.example）`);
+  return value;
+};
+const ZONE_A = required("E2E_ZONE_A");
+const ROLLBACK_PROJECT = required("E2E_ROLLBACK_PROJECT");
+const ROLLBACK_DEPLOYMENT = required("E2E_ROLLBACK_DEPLOYMENT");
 
 const errorText = (r: { data: unknown }) => String(r.data);
 

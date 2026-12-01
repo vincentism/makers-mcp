@@ -1,6 +1,8 @@
 # makers-mcp
 
-EdgeOne Makers 的 MCP 服务（OAuth 资源服务器）。它本身不签发凭据，只做三件事：
+EdgeOne Makers 的 MCP 服务（OAuth 资源服务器），部署在 Makers Cloud Functions 上。取代旧的 `pages-mcp-fullstack`。
+
+它本身不签发凭据，只做三件事：
 
 1. 用 `/.well-known/oauth-protected-resource`（RFC 9728）告诉 MCP 客户端去哪个授权服务器登录；
 2. 每个请求拿客户端的 Bearer token 调 `pages-api /v1` 的 `DescribePagesAuthorizedZones` 验票，不缓存；返回正常即有效，结果直接用作 `list_workspaces`；
@@ -8,27 +10,63 @@ EdgeOne Makers 的 MCP 服务（OAuth 资源服务器）。它本身不签发凭
 
 不做 token exchange，也不调授权服务器的 introspection：平台 `/v1` 本来就是这套 token 的资源服务器，它认的票就是可用的票。
 
+```
+MCP 客户端 ──Bearer mkat_…──▶ makers-mcp（本仓库，无状态）──同一张 token──▶ pages-api.* /v1（trtc-cgi → ef-api）
+     │                                                                        ▲
+     └──── OAuth（CIMD / DCR + PKCE）──▶ pages-api.* /oauth/*（ef-api makers-oauth）
+```
+
+## 相关仓库
+
+| 仓库 | 跟本仓库的关系 |
+| --- | --- |
+| `ef-api-server` | 授权服务器 `src/modules/makers-oauth`（`/oauth/authorize`、`/oauth/token`、`/oauth/register`、元数据）；凭据与空间范围校验 `src/modules/makers-grant`；`PagesAppAuthGuard` 决定 token 能访问哪些空间、项目 |
+| `rtc-portal-platform` `packages/trtc-cgi` | `pages-api.*/v1` 的唯一鉴权点：识别 `mkat_` token，错误码 105/106/108 在 `src/config/APITokenErrorCode.js`；OAuth 允许的 Action 白名单也在这里。线上分支 `feature/cgi`，测试 `feature/cgi-dev` |
+| `trtc-international-portal` | OAuth 同意页，`packages/common/components/makers-oauth`，分支 `feat/makers-oauth` |
+| `makers-sdk` | `deploy` 工具的直传流程照搬 SDK 的 `Deployments.deploy` |
+
+## 目录
+
+```
+src/
+  server.ts        请求入口：路由、PRM、验票、Streamable HTTP（无状态、JSON 响应），401/503 改写
+  tools.ts         MCP 工具定义（参数 → /v1 Action）
+  makers-api.ts    调 /v1 的封装：解析三种响应形态，区分 token 失效 / 平台不可用 / 业务错误
+  deploy.ts        直传部署：打 zip → COS 临时密钥上传 → CreatePagesDeployment
+  auth.ts          PRM、WWW-Authenticate、Bearer 解析
+  config.ts        环境变量
+  dev-server.ts    本地 node:http 包装
+cloud-functions/   Makers 云函数入口（index.ts 接 /，[[default]].ts 接其余路径）
+public/            静态产物目录（edgeone.json 的 outputDirectory），只放一个说明文件
+test/              单元测试（mock fetch，不连外部服务）
+scripts/
+  e2e.ts / e2e-multizone.ts / e2e-lib.ts   真实测试环境的端到端脚本，需要人在浏览器点"允许"
+  e2e-client/      e2e 用的 CIMD 客户端元数据，单独部署成一个 Makers 静态项目
+```
+
 ## 本地运行
+
+需要 Node 22+。
 
 ```bash
 npm install
-export MAKERS_PUBLIC_URL=http://localhost:8787 \
-       MAKERS_ISSUER=https://pages-api.edgeone.ai \
-       MAKERS_API_BASE=https://pages-api.edgeone.ai/v1
-npm run dev          # http://localhost:8787/
-npm test             # 单元测试（mock fetch，不依赖任何外部服务）
+cp .env.example .env   # 按需修改；dev 和 e2e 会自动读取 .env
+npm run dev            # http://localhost:8787/
+npm test               # 单元测试
 npm run typecheck
 ```
 
 用 MCP Inspector 连 `http://localhost:8787/` 即可调试；没有 token 时它应当返回 401 并带 `WWW-Authenticate`。
+
+注意：测试环境 ef-api 的 `resources` 为空，不校验 `resource`，所以本地地址也能拿到 token；正式环境会校验，MCP 地址必须在 ef-api 的 `resources` 配置里。
 
 ## 环境变量
 
 | 变量 | 说明 |
 | --- | --- |
 | `MAKERS_PUBLIC_URL` | 本服务的对外地址，同时是 OAuth `resource` 标识；带路径时（如 `https://x.com/mcp`）只有该路径接 MCP 请求 |
-| `MAKERS_ISSUER` | 授权服务器 issuer，如 `https://pages-api.edgeone.ai` |
-| `MAKERS_API_BASE` | `pages-api /v1` 地址 |
+| `MAKERS_ISSUER` | 授权服务器 issuer。国际站测试 `https://test-api.edgeone.ai`，正式 `https://pages-api.edgeone.ai` |
+| `MAKERS_API_BASE` | `pages-api /v1` 地址，如 `https://test-api.edgeone.ai/v1` |
 
 ## 工具
 
@@ -45,6 +83,8 @@ npm run typecheck
 
 空间类工具都有可选的 `workspace_id`（映射为 body 的 `ZoneId`）：只授权一个空间时可不填，多个时必须填。
 
+新增工具时，对应的 Action 要同时在 trtc-cgi 的 OAuth 白名单里放行，并且在 ef-api 上带空间范围注解（`@ZoneMode` 或 `@OAuthAccountLevel`），否则 OAuth token 调不通。
+
 ## 状态码约定
 
 | `/v1` 的表现 | 对 MCP 客户端 |
@@ -57,10 +97,42 @@ npm run typecheck
 
 ## 部署到 EdgeOne Makers
 
-入口是 `cloud-functions/[[default]].ts`（根路径 catch-all，平台按 Web 标准调用 `onRequest(context)`，环境变量从 `context.env` 读）。1.7.0 起 CLI 用：
+入口是 `cloud-functions/`（平台按 Web 标准调用 `onRequest(context)`，环境变量从 `context.env` 读）。用 `edgeone` CLI 1.7.0 及以上：
 
 ```bash
-edgeone makers deploy
+edgeone login
+edgeone makers deploy -n makers-mcp -a overseas
+edgeone makers env set   # 配三个 MAKERS_* 变量，改完重新部署
 ```
 
+第一次部署后 CLI 会在 `.edgeone/project.json` 记下项目（已 gitignore），之后直接 `edgeone makers deploy`。
+
 平台限制：请求体 6 MB、执行 120 秒——`deploy` 工具因此只适合直传小体积产物，大项目仍应走 CLI 或 Git 构建。
+
+## 端到端测试（国际站测试环境）
+
+```bash
+npm run e2e             # 单空间：建项目、两次部署、日志、回滚、环境变量、越权、refresh 轮换与重放、code 重放
+npm run e2e:multizone   # 多空间与重新授权收窄（需要 E2E_ZONE_A 等，见 .env.example）
+```
+
+脚本会打印同意页地址：在已登录 `test.edgeone.ai`（测试账号体系，正式账号的登录态会被拒）的浏览器里打开，按提示勾空间、点"允许"，浏览器回跳本机后脚本继续。`e2e.ts` 中间会等 31 秒测 refresh 宽限期。
+
+当前测试部署（2026-12-01，都在 xindeli 的 Makers 账号、海外地域；接手后建议在自己账号重新部署，再把地址写进 `.env`）：
+
+| 项目 | 地址 | 说明 |
+| --- | --- | --- |
+| `makers-mcp` | `https://makers-mcp-r8eohjcs.edgeone.dev` | 本仓库，环境变量指向 `test-api.edgeone.ai` |
+| `makers-oauth-e2e-client` | `https://makers-oauth-e2e-client-yqbdinpr.edgeone.dev/client.json` | `scripts/e2e-client/`。换账号部署后，`client.json` 里的 `client_id` 必须改成新地址（CIMD 要求 client_id 等于文档 URL） |
+
+最近一次结果：2026-11-30 `e2e.ts` 22 项全部通过；Codex、Manus 真实客户端连通过。
+
+## 上线前还没做的
+
+这些不在本仓库，但决定本服务能不能上正式：
+
+- 确定正式域名（国内站、国际站各一个，各自指向本站 issuer）和正式部署账号；
+- ef-api 正式 `resources` 加上本服务的正式地址，否则客户端会收到 `invalid_target`；
+- `pages-api.*` 前的 WAF 放行 `/oauth/*`、`/.well-known/oauth-authorization-server`（现在返回 567）；
+- 控制台域名转发 `/api/makers-oauth/*` 到 cgi，同意页才能点"允许"；
+- 中国站：测试入口 `eo-test.qcloud.com` 放行 OAuth 路径后补测。
