@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 
-import type { Env } from "./config.js";
+import { ConfigurationError, type Env } from "./config.js";
 import { handleRequest } from "./server.js";
 
 type ContextRequest = ExpressRequest & { context?: { env?: Env } };
@@ -35,8 +35,12 @@ export const nodeRequestHandler: RequestHandler = async (req, res) => {
     } else {
       await pipeline(Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>), res);
     }
-  } catch {
-    if (res.headersSent) res.destroy();
+  } catch (error) {
+    if (error instanceof ConfigurationError) {
+      console.error(`[makers-mcp] ${error.message}`);
+      if (res.headersSent) res.destroy();
+      else res.status(500).set("Cache-Control", "no-store").json({ error: "server_configuration_error", missing: error.missing });
+    } else if (res.headersSent) res.destroy();
     else res.status(500).set("Cache-Control", "no-store").json({ error: "internal_error" });
   }
 };

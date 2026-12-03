@@ -5,6 +5,7 @@ import type { RequestListener } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as entry from "../cloud-functions/[[default]].js";
+import { loadConfig } from "../src/config.js";
 import { ENV, mockFetch, mcpRequest } from "./helpers.js";
 
 type FrameworkApp = RequestListener & { fetch: (request: Request, env: typeof ENV) => Promise<Response> };
@@ -37,6 +38,35 @@ async function withServer(run: (base: string) => Promise<void>) {
 }
 
 describe("Makers 框架发布入口", () => {
+  it("独立启动脚本不再被 Makers CLI 当成前端服务自动启动", () => {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    expect(pkg.scripts.dev).toBeUndefined();
+    expect(pkg.scripts.start).toBeUndefined();
+    expect(pkg.scripts["dev:standalone"]).toContain("src/dev-server.ts");
+  });
+
+  it("一次列出全部缺少的配置项，不包含任何环境变量值", () => {
+    let failure: unknown;
+    try { loadConfig({ UNRELATED_SECRET: "synthetic-secret" }); } catch (error) { failure = error; }
+    expect(failure).toMatchObject({ missing: ["MAKERS_PUBLIC_URL", "MAKERS_ISSUER", "MAKERS_API_BASE"] });
+    expect(String(failure)).not.toContain("synthetic-secret");
+  });
+
+  it("缺配置返回可诊断的500，且日志和响应不回显Token", async () => {
+    for (const key of Object.keys(ENV)) vi.stubEnv(key, undefined);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await withServer(async base => {
+        const response = await originalFetch(base + "/.well-known/oauth-protected-resource", { headers: { Authorization: "Bearer synthetic-secret" } });
+        expect(response.status).toBe(500);
+        expect(await response.json()).toEqual({ error: "server_configuration_error", missing: Object.keys(ENV) });
+        expect(response.headers.get("Cache-Control")).toBe("no-store");
+      });
+      expect(log).toHaveBeenCalledOnce();
+      expect(JSON.stringify(log.mock.calls)).not.toContain("synthetic-secret");
+    } finally { log.mockRestore(); }
+  });
+
   it("TRACE 明确返回 405，不把禁止的HTTP方法误报成500", async () => {
     for (const [key, value] of Object.entries(ENV)) vi.stubEnv(key, value);
     await withServer(async base => {

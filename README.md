@@ -51,13 +51,17 @@ scripts/
 
 ```bash
 npm install
-cp .env.example .env   # 按需修改；dev 和 e2e 会自动读取 .env
-npm run dev            # http://localhost:8787/
-npm test               # 单元测试
+cp .env.example .env   # 仅在没有 .env 时执行；修改三个 MAKERS_* 地址
+edgeone makers dev    # http://localhost:8088/，云函数运行在 9000 等 CLI 分配端口
+npm test
 npm run typecheck
 ```
 
-用 MCP Inspector 连 `http://localhost:8787/` 即可调试；没有 token 时它应当返回 401 并带 `WWW-Authenticate`。
+`.env.example` 默认配置国际站测试 issuer/API 和本地资源 `http://localhost:8088`，不包含 Token。Makers 控制台配置不会无条件出现在本地进程；必须让本地 `.env` 或启动环境提供 `MAKERS_PUBLIC_URL`、`MAKERS_ISSUER`、`MAKERS_API_BASE`。没有这些配置时响应为 500 `server_configuration_error` 并列出缺失键名，不回显变量值；修改配置后停止旧 CLI 再重启。
+
+独立调试无需 CLI 时使用 `npm run dev:standalone`，默认监听 `127.0.0.1:8787`，可用 `PORT` 改端口；同时把 `MAKERS_PUBLIC_URL` 改为实际独立服务地址。不要在 CLI 运行时同时启动独立服务。脚本不命名为 `dev`/`start`，避免 CLI 把它当作前端程序再次启动、追加无效 `--port` 并与 8787 上的其他进程冲突。
+
+MCP Inspector 或客户端连接 `MAKERS_PUBLIC_URL` 的完整路径：当前默认为 `http://localhost:8088/`，不是 `/mcp`。如果要用 `/mcp`，显式设置 `MAKERS_PUBLIC_URL=http://localhost:8088/mcp` 后重启，并在客户端使用相同地址；前端健康页面仍在 `/`。没有 Token 的 MCP POST 应返回 401 和 `WWW-Authenticate`，公开元数据 GET 应返回 200。不要因为 401 取消认证。
 
 注意：测试环境 ef-api 的 `resources` 为空，不校验 `resource`，所以本地地址也能拿到 token；正式环境会校验，MCP 地址必须在 ef-api 的 `resources` 配置里。
 
