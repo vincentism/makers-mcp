@@ -1,22 +1,14 @@
+import express from "express";
+
+import type { Env } from "../src/config.js";
+import { nodeRequestHandler } from "../src/node-handler.js";
 import { handleRequest } from "../src/server.js";
 
-export interface EventContext {
-  request: Request;
-  env: Record<string, string | undefined>;
-}
+const app = express();
+app.disable("x-powered-by");
+app.use(nodeRequestHandler);
+Object.assign(app, {
+  fetch: (request: Request, env: Env = process.env): Promise<Response> => handleRequest(request, env),
+});
 
-export function onRequestGet(context: EventContext): Promise<Response> {
-  return handleRequest(context.request, context.env);
-}
-
-export function onRequestHead(context: EventContext): Promise<Response> {
-  return handleRequest(context.request, context.env);
-}
-
-export function onRequestPost(context: EventContext): Promise<Response> {
-  return handleRequest(context.request, context.env);
-}
-
-export function onRequestOptions(context: EventContext): Promise<Response> {
-  return handleRequest(context.request, context.env);
-}
+export default app;

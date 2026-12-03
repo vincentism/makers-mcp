@@ -35,8 +35,9 @@ src/
   deploy.ts        直传部署：打 zip → COS 临时密钥上传 → CreatePagesDeployment
   auth.ts          PRM、WWW-Authenticate、Bearer 解析
   config.ts        环境变量
-  dev-server.ts    本地 node:http 包装
-cloud-functions/   Makers 云函数入口（index.ts 接 /，[[default]].ts 接其余路径）
+  node-handler.ts  Express 请求/响应与 Web 标准 handleRequest 的薄适配
+  dev-server.ts    本地启动同一个 Express 框架入口
+cloud-functions/   [[default]].ts 默认导出 Express，根路径和所有子路径统一接管
 public/            静态产物目录（edgeone.json 的 outputDirectory），只放一个说明文件
 test/              单元测试（mock fetch，不连外部服务）
 scripts/
@@ -97,7 +98,7 @@ npm run typecheck
 
 ## 部署到 EdgeOne Makers
 
-入口是 `cloud-functions/`（环境变量从 `context.env` 读）。`index.ts` 接根路径，`[[default]].ts` 接子路径；两处显式导出 `onRequestGet`、`onRequestHead`、`onRequestPost`、`onRequestOptions`，确保构建路由保留 `methods: ["GET", "POST", "HEAD", "OPTIONS"]`，不依赖通用 `onRequest` 全方法省略后的平台默认处理。继续使用 Web 标准 Request/Response，不必改为 Express。用 `edgeone` CLI 1.7.0 及以上：
+入口 `cloud-functions/[[default]].ts` 显式创建并默认导出 Express 实例，走与旧 remote 相同的框架 catch-all。平台应生成 `src: "^/(.*)$", isFramework: true`，统一接管根路径、健康检查和 OAuth 元数据。不再保留普通 `index.ts` 路由。入口不监听端口，Express 的 Node HTTP 适配和 `.fetch(Request, env)` 都复用 `handleRequest`，OAuth 验票和工具业务不变；环境按请求使用 `req.context.env` 与服务端环境变量，Fetch 模式直接使用传入 env，不写回全局变量。用 `edgeone` CLI 1.7.0 及以上：
 
 ```bash
 edgeone login
@@ -109,7 +110,7 @@ edgeone makers env set   # 配三个 MAKERS_* 变量，改完重新部署
 
 重新发布后的无凭据检查：`GET /` 和 `GET /healthz` 返回 200 非敏感状态 JSON；`GET /.well-known/oauth-protected-resource` 返回 200 元数据；MCP 端点是 `MAKERS_PUBLIC_URL` 的路径（当前正式地址 `https://makers-mcp.edgeone.ai/`），无 Token 的 POST 返回 401 和 `WWW-Authenticate`。HEAD 与对应 GET 状态相同但无正文；SSE Accept 的 MCP GET 仍返回 405，不把健康 JSON 当作 SSE。
 
-健康状态、元数据、认证错误和业务响应使用 `Cache-Control: no-store`。如果重新发布后 GET 仍返回平台 HTML 404、`Cache Hit` 且没有 `functions-request-id`，需在平台清理旧缓存／检查域名规则；应用响应头不能清理从未进入函数的历史缓存。请核对本次产物 `.edgeone/cloud-functions/api-node/config.json` 与 `.edgeone/routes.json` 中 GET/HEAD 方法已下发，勿直接修改生成文件。单元测试包含真实云函数入口；本地测试通过不代表线上缓存或路由已更新。
+健康状态、元数据、认证错误和业务响应使用 `Cache-Control: no-store`。如果重新发布后 GET 仍返回平台 HTML 404、`Cache Hit` 且没有 `functions-request-id`，需在平台清理旧缓存／检查域名规则；应用响应头不能清理从未进入函数的历史缓存。请核对本次产物 `.edgeone/cloud-functions/api-node/config.json` 与 `.edgeone/routes.json` 都只有一条 `api-node` 框架 catch-all，带 `isFramework: true`；全方法框架路由不需要 `methods`。勿手改生成文件。`edgeone makers generate-routes` 遇到已有 `.edgeone/routes.json` 会跳过，所以切换入口后先移除该旧生成文件再重新生成。`edgeone makers build` 后可运行生成路由命令进行检查。本地测试包含实际 Node HTTP 与 Fetch 入口，已检查构建产物的 GET/HEAD/未认证 POST；线上需重新部署后确认。
 
 平台限制：请求体 6 MB、执行 120 秒——`deploy` 工具因此只适合直传小体积产物，大项目仍应走 CLI 或 Git 构建。
 

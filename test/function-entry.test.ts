@@ -1,77 +1,149 @@
-import { readFileSync } from "node:fs";
-import { describe, expect, it, vi } from "vitest";
+import { readFileSync, existsSync } from "node:fs";
+import { createServer, request as httpRequest } from "node:http";
+import { once } from "node:events";
+import type { RequestListener } from "node:http";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import * as root from "../cloud-functions/index.js";
-import * as fallback from "../cloud-functions/[[default]].js";
-import { handleRequest } from "../src/server.js";
-import { ENV, mcpRequest } from "./helpers.js";
+import * as entry from "../cloud-functions/[[default]].js";
+import { ENV, mockFetch, mcpRequest } from "./helpers.js";
 
-type Context = { request: Request; env: typeof ENV };
-type Handler = (context: Context) => Promise<Response>;
-const entries: Array<[string, Record<string, unknown>]> = [["index.ts", root], ["[[default]].ts", fallback]];
+type FrameworkApp = RequestListener & { fetch: (request: Request, env: typeof ENV) => Promise<Response> };
+const originalFetch = globalThis.fetch;
+const framework = () => {
+  const app = (entry as unknown as { default?: FrameworkApp }).default;
+  expect(app).toBeTypeOf("function");
+  expect(app?.fetch).toBeTypeOf("function");
+  return app!;
+};
 
-function handler(entry: Record<string, unknown>, name: string): Handler {
-  expect(entry[name], `${name} must be a concrete method entry`).toBeTypeOf("function");
-  return entry[name] as Handler;
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+async function withServer(run: (base: string) => Promise<void>) {
+  const server = createServer(framework()).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("missing server address");
+  try {
+    await run(`http://127.0.0.1:${address.port}`);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+      server.closeAllConnections();
+    });
+  }
 }
 
-describe("Makers 发布入口", () => {
-  it.each(entries)("%s 显式声明 GET/HEAD/POST/OPTIONS，不依赖省略 methods 的全方法路由", (file) => {
-    const source = readFileSync(new URL(`../cloud-functions/${file}`, import.meta.url), "utf8");
-    const exported = [...source.matchAll(/^export (?:async )?function (onRequest\w*)\(/gm)].map(match => match[1]);
-    expect(exported.sort()).toEqual(["onRequestGet", "onRequestHead", "onRequestOptions", "onRequestPost"]);
-    expect(exported).not.toContain("onRequest");
+describe("Makers 框架发布入口", () => {
+  it("TRACE 明确返回 405，不把禁止的HTTP方法误报成500", async () => {
+    for (const [key, value] of Object.entries(ENV)) vi.stubEnv(key, value);
+    await withServer(async base => {
+      const status = await new Promise<number | undefined>((resolve, reject) => {
+        const req = httpRequest(base, { method: "TRACE" }, res => {
+          res.resume();
+          res.on("end", () => resolve(res.statusCode));
+          res.on("error", reject);
+        });
+        req.on("error", reject);
+        req.end();
+      });
+      expect(status).toBe(405);
+    });
   });
 
-  it.each(entries)("%s 根 POST 未认证仍返回 401 和正确元数据链接", async (_file, entry) => {
-    const response = await handler(entry, "onRequestPost")({ request: mcpRequest("initialize", {}, null), env: ENV });
-    expect(response.status).toBe(401);
-    expect(response.headers.get("WWW-Authenticate")).toContain(`${ENV.MAKERS_PUBLIC_URL}/.well-known/oauth-protected-resource`);
-    expect(response.headers.get("Cache-Control")).toBe("no-store");
+  it("显式创建并导出 Express，只有一个框架 catch-all，不保留普通 index 路由", () => {
+    framework();
+    const source = readFileSync(new URL("../cloud-functions/[[default]].ts", import.meta.url), "utf8");
+    expect(source).toMatch(/import express from ["']express["']/);
+    expect(source).toMatch(/const app = express\(\)/);
+    expect(source).toMatch(/export default app/);
+    expect(source).not.toMatch(/export (?:async )?function onRequest/);
+    expect(source).not.toMatch(/\.listen\(/);
+    expect(existsSync(new URL("../cloud-functions/index.ts", import.meta.url))).toBe(false);
   });
 
-  it("根 GET 提供非敏感健康状态，HEAD 无正文", async () => {
-    const response = await handler(root, "onRequestGet")({ request: new Request(ENV.MAKERS_PUBLIC_URL), env: ENV });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: "ok", server: "edgeone-makers", version: "0.1.0", transport: "streamable-http" });
-    expect(response.headers.get("Cache-Control")).toBe("no-store");
-    const head = await handler(root, "onRequestHead")({ request: new Request(ENV.MAKERS_PUBLIC_URL, { method: "HEAD" }), env: ENV });
-    expect(head.status).toBe(200);
-    expect(await head.text()).toBe("");
+  it("fetch 入口根 GET 返回健康状态，POST 保持 401 和正确 metadata", async () => {
+    const app = framework();
+    const health = await app.fetch(new Request(ENV.MAKERS_PUBLIC_URL), ENV);
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({ status: "ok", server: "edgeone-makers", version: "0.1.0", transport: "streamable-http" });
+    expect(health.headers.get("Cache-Control")).toBe("no-store");
+    const denied = await app.fetch(mcpRequest("initialize", {}, null), ENV);
+    expect(denied.status).toBe(401);
+    expect(denied.headers.get("WWW-Authenticate")).toContain(`${ENV.MAKERS_PUBLIC_URL}/.well-known/oauth-protected-resource`);
   });
 
-  it("元数据 GET/HEAD 从真实子路径入口返回，MCP 带路径时正确暴露资源地址", async () => {
+  it("fetch 入口元数据支持路径资源、HEAD 无正文、SSE GET 仍拒绝", async () => {
+    const app = framework();
     const env = { ...ENV, MAKERS_PUBLIC_URL: `${ENV.MAKERS_PUBLIC_URL}/mcp` };
     const url = `${ENV.MAKERS_PUBLIC_URL}/.well-known/oauth-protected-resource/mcp`;
-    const response = await handler(fallback, "onRequestGet")({ request: new Request(url), env });
+    const response = await app.fetch(new Request(url), env);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ resource: env.MAKERS_PUBLIC_URL, authorization_servers: [env.MAKERS_ISSUER] });
     expect(response.headers.get("Cache-Control")).toBe("no-store");
-    const head = await handler(fallback, "onRequestHead")({ request: new Request(url, { method: "HEAD" }), env });
+    const head = await app.fetch(new Request(url, { method: "HEAD" }), env);
     expect(head.status).toBe(200);
     expect(await head.text()).toBe("");
-    const post = await handler(fallback, "onRequestPost")({ request: new Request(url, { method: "POST", body: "{}" }), env });
-    expect(post.status).toBe(405);
-    expect(post.headers.get("Allow")).toBe("GET, HEAD");
-  });
-
-  it("/healthz 不调用平台；MCP GET 不冒充 SSE，错误路径仍 404", async () => {
-    const fetch = vi.fn(async () => { throw new Error("health must not call platform"); });
-    const health = await handleRequest(new Request(`${ENV.MAKERS_PUBLIC_URL}/healthz`), ENV, { fetch });
-    expect(health.status).toBe(200);
-    expect(fetch).not.toHaveBeenCalled();
-    const sse = await handler(root, "onRequestGet")({ request: new Request(ENV.MAKERS_PUBLIC_URL, { headers: { Accept: "text/event-stream" } }), env: ENV });
+    const missing = await app.fetch(new Request(`${ENV.MAKERS_PUBLIC_URL}/unknown`, { method: "HEAD" }), ENV);
+    expect(missing.status).toBe(404);
+    expect(await missing.text()).toBe("");
+    const sse = await app.fetch(new Request(ENV.MAKERS_PUBLIC_URL, { headers: { Accept: "text/event-stream" } }), ENV);
     expect(sse.status).toBe(405);
     expect(sse.headers.get("Allow")).toBe("POST");
-    const missing = await handler(fallback, "onRequestGet")({ request: new Request(`${ENV.MAKERS_PUBLIC_URL}/unknown`), env: ENV });
-    expect(missing.status).toBe(404);
-    const missingHead = await handler(fallback, "onRequestHead")({ request: new Request(`${ENV.MAKERS_PUBLIC_URL}/unknown`, { method: "HEAD" }), env: ENV });
-    expect(missingHead.status).toBe(404);
-    expect(await missingHead.text()).toBe("");
-    const sseHead = await handler(root, "onRequestHead")({ request: new Request(ENV.MAKERS_PUBLIC_URL, { method: "HEAD", headers: { Accept: "text/event-stream" } }), env: ENV });
-    expect(sseHead.status).toBe(405);
-    expect(await sseHead.text()).toBe("");
-    const options = await handler(fallback, "onRequestOptions")({ request: new Request(ENV.MAKERS_PUBLIC_URL, { method: "OPTIONS" }), env: ENV });
-    expect(options.status).toBe(204);
+  });
+
+  it("fetch 环境按请求隔离，不把传入 env 写入 process.env", async () => {
+    const app = framework();
+    const environments = [ENV, { ...ENV, MAKERS_PUBLIC_URL: "https://second.example.com/mcp", MAKERS_ISSUER: "https://second-as.example.com" }];
+    const previous = process.env.MAKERS_PUBLIC_URL;
+    const responses = await Promise.all(environments.map(env => app.fetch(new Request(`${new URL(env.MAKERS_PUBLIC_URL).origin}/.well-known/oauth-protected-resource`), env)));
+    for (let i = 0; i < responses.length; i++) expect(await responses[i]!.json()).toMatchObject({ resource: environments[i]!.MAKERS_PUBLIC_URL, authorization_servers: [environments[i]!.MAKERS_ISSUER] });
+    expect(process.env.MAKERS_PUBLIC_URL).toBe(previous);
+  });
+
+  it("真实 Node HTTP 入口保留路径、查询、认证挑战、HEAD、预检和错误状态", async () => {
+    for (const [key, value] of Object.entries(ENV)) vi.stubEnv(key, value);
+    await withServer(async base => {
+      for (const path of ["/", "/healthz?probe=1", "/.well-known/oauth-protected-resource"]) {
+        const response = await originalFetch(base + path);
+        expect(response.status).toBe(200);
+        expect(response.headers.get("X-Powered-By")).toBeNull();
+        expect(response.headers.get("Cache-Control")).toBe("no-store");
+        await response.body?.cancel();
+      }
+      const denied = await originalFetch(base, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      expect(denied.status).toBe(401);
+      expect(denied.headers.get("WWW-Authenticate")).toContain(ENV.MAKERS_PUBLIC_URL);
+      await denied.body?.cancel();
+      const head = await originalFetch(base + "/.well-known/oauth-protected-resource", { method: "HEAD" });
+      expect(head.status).toBe(200);
+      expect(await head.text()).toBe("");
+      const options = await originalFetch(base, { method: "OPTIONS" });
+      expect(options.status).toBe(204);
+      expect(options.headers.get("Access-Control-Allow-Origin")).toBe("*");
+      const missing = await originalFetch(base + "/unknown");
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toEqual({ error: "not_found" });
+    });
+  });
+
+  it("Node 入口完整传递 MCP JSON、Bearer、协议头，初始化和工具查询成功", async () => {
+    for (const [key, value] of Object.entries(ENV)) vi.stubEnv(key, value);
+    const mock = mockFetch({});
+    vi.stubGlobal("fetch", mock.fetch);
+    await withServer(async base => {
+      for (const [method, params] of [["initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "framework-test", version: "1" } }], ["tools/list", {}]] as const) {
+        const response = await originalFetch(base, { method: "POST", headers: { Authorization: "Bearer mkat_framework", "Content-Type": "application/json", Accept: "application/json, text/event-stream", "Mcp-Protocol-Version": "2025-11-25" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect(body.error).toBeUndefined();
+        expect(body.result).toBeDefined();
+        if (method === "tools/list") expect(body.result.tools.map((tool: { name: string }) => tool.name)).toContain("list_workspaces");
+      }
+    });
+    expect(mock.calls).toHaveLength(2);
+    for (const call of mock.calls) expect(call.init.headers).toMatchObject({ Authorization: "Bearer mkat_framework" });
   });
 });
