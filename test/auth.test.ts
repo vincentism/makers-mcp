@@ -128,9 +128,9 @@ describe("验票（DescribePagesAuthorizedZones）", () => {
     expect(res.status).toBe(503);
   });
 
-  it("GET / 返回 405，未知路径 404", async () => {
+  it("MCP SSE GET 返回 405，未知路径 404", async () => {
     const { fetch } = mockFetch({});
-    expect((await handleRequest(new Request("https://mcp.example.com/"), ENV, { fetch })).status).toBe(405);
+    expect((await handleRequest(new Request("https://mcp.example.com/", { headers: { Accept: "text/event-stream" } }), ENV, { fetch })).status).toBe(405);
     expect(
       (await handleRequest(new Request("https://mcp.example.com/x", { method: "POST" }), ENV, { fetch })).status,
     ).toBe(404);

@@ -28,6 +28,7 @@ const CORS_HEADERS = {
 const withCors = (response: Response): Response => {
   const headers = new Headers(response.headers);
   for (const [k, v] of Object.entries(CORS_HEADERS)) headers.set(k, v);
+  if (!headers.has("Cache-Control")) headers.set("Cache-Control", "no-store");
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 };
 
@@ -38,7 +39,12 @@ const withCors = (response: Response): Response => {
  *   POST /                                           MCP Streamable HTTP（无状态）
  */
 export async function handleRequest(request: Request, env: Env, deps: Dependencies = {}): Promise<Response> {
-  return withCors(await route(request, env, deps));
+  const response = withCors(await route(request, env, deps));
+  if (request.method === "HEAD") {
+    await response.body?.cancel();
+    return new Response(null, { status: response.status, statusText: response.statusText, headers: response.headers });
+  }
+  return response;
 }
 
 async function route(request: Request, env: Env, deps: Dependencies): Promise<Response> {
@@ -49,11 +55,20 @@ async function route(request: Request, env: Env, deps: Dependencies): Promise<Re
   if (request.method === "OPTIONS") return new Response(null, { status: 204 });
 
   if (pathname === PRM_PATH || pathname.startsWith(`${PRM_PATH}/`)) {
-    if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, { Allow: "GET" });
-    return json(protectedResourceMetadata(config), 200, { "Cache-Control": "public, max-age=3600" });
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return json({ error: "method_not_allowed" }, 405, { Allow: "GET, HEAD" });
+    }
+    const response = json(protectedResourceMetadata(config), 200, { "Cache-Control": "no-store" });
+    return request.method === "HEAD" ? new Response(null, { status: response.status, headers: response.headers }) : response;
   }
 
   const mcpPath = new URL(config.publicUrl).pathname.replace(/\/+$/, "") || "/";
+  const acceptsEventStream = (request.headers.get("Accept") ?? "").toLowerCase().includes("text/event-stream");
+  if ((request.method === "GET" || request.method === "HEAD") &&
+      (pathname === "/healthz" || (pathname === "/" && !acceptsEventStream))) {
+    const response = json({ status: "ok", server: "edgeone-makers", version: "0.1.0", transport: "streamable-http" });
+    return request.method === "HEAD" ? new Response(null, { status: response.status, headers: response.headers }) : response;
+  }
   if ((pathname.replace(/\/+$/, "") || "/") !== mcpPath) return json({ error: "not_found" }, 404);
 
   // 无状态模式：没有 SSE 推送流，也没有会话可删。

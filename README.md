@@ -97,7 +97,7 @@ npm run typecheck
 
 ## 部署到 EdgeOne Makers
 
-入口是 `cloud-functions/`（平台按 Web 标准调用 `onRequest(context)`，环境变量从 `context.env` 读）。用 `edgeone` CLI 1.7.0 及以上：
+入口是 `cloud-functions/`（环境变量从 `context.env` 读）。`index.ts` 接根路径，`[[default]].ts` 接子路径；两处显式导出 `onRequestGet`、`onRequestHead`、`onRequestPost`、`onRequestOptions`，确保构建路由保留 `methods: ["GET", "POST", "HEAD", "OPTIONS"]`，不依赖通用 `onRequest` 全方法省略后的平台默认处理。继续使用 Web 标准 Request/Response，不必改为 Express。用 `edgeone` CLI 1.7.0 及以上：
 
 ```bash
 edgeone login
@@ -106,6 +106,10 @@ edgeone makers env set   # 配三个 MAKERS_* 变量，改完重新部署
 ```
 
 第一次部署后 CLI 会在 `.edgeone/project.json` 记下项目（已 gitignore），之后直接 `edgeone makers deploy`。
+
+重新发布后的无凭据检查：`GET /` 和 `GET /healthz` 返回 200 非敏感状态 JSON；`GET /.well-known/oauth-protected-resource` 返回 200 元数据；MCP 端点是 `MAKERS_PUBLIC_URL` 的路径（当前正式地址 `https://makers-mcp.edgeone.ai/`），无 Token 的 POST 返回 401 和 `WWW-Authenticate`。HEAD 与对应 GET 状态相同但无正文；SSE Accept 的 MCP GET 仍返回 405，不把健康 JSON 当作 SSE。
+
+健康状态、元数据、认证错误和业务响应使用 `Cache-Control: no-store`。如果重新发布后 GET 仍返回平台 HTML 404、`Cache Hit` 且没有 `functions-request-id`，需在平台清理旧缓存／检查域名规则；应用响应头不能清理从未进入函数的历史缓存。请核对本次产物 `.edgeone/cloud-functions/api-node/config.json` 与 `.edgeone/routes.json` 中 GET/HEAD 方法已下发，勿直接修改生成文件。单元测试包含真实云函数入口；本地测试通过不代表线上缓存或路由已更新。
 
 平台限制：请求体 6 MB、执行 120 秒——`deploy` 工具因此只适合直传小体积产物，大项目仍应走 CLI 或 Git 构建。
 
