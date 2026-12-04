@@ -22,8 +22,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function withServer(run: (base: string) => Promise<void>) {
-  const server = createServer(framework()).listen(0, "127.0.0.1");
+async function withServer(run: (base: string) => Promise<void>, platformHeaders = false) {
+  const app = framework();
+  const server = createServer((req, res) => {
+    if (platformHeaders) {
+      res.setHeader("functions-request-id", "platform-test-id");
+      res.setHeader("eo-pages-inner-scf-status", "200");
+      res.setHeader("eo-pages-inner-status-intercept", "false");
+    }
+    app(req, res);
+  }).listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("missing server address");
@@ -38,6 +46,44 @@ async function withServer(run: (base: string) => Promise<void>) {
 }
 
 describe("Makers 框架发布入口", () => {
+  it("诊断开启时区分 GET/HEAD 并记录完成状态和内部头，不记录凭据或查询串", async () => {
+    for (const [key, value] of Object.entries(ENV)) vi.stubEnv(key, value);
+    vi.stubEnv("MAKERS_MCP_DEBUG_HEADERS", "1");
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await withServer(async base => {
+        for (const method of ["GET", "HEAD"]) {
+          const response = await originalFetch(base + "/.well-known/oauth-protected-resource?token=synthetic-query-secret", {
+            method, headers: { Authorization: "Bearer synthetic-token-secret", Cookie: "synthetic-cookie-secret", "x-scf-request-id": "platform-test-id" },
+          });
+          expect(response.status).toBe(200);
+          await response.arrayBuffer();
+        }
+      }, true);
+      const records = log.mock.calls.map(call => JSON.parse(String(call[0])));
+      expect(records.filter(record => record.event === "request.received")).toHaveLength(2);
+      const finished = records.filter(record => record.event === "response.finish");
+      expect(finished).toHaveLength(2);
+      expect(finished.map(record => record.method)).toEqual(["GET", "HEAD"]);
+      for (const record of finished) {
+        expect(record).toMatchObject({ path: "/.well-known/oauth-protected-resource", scfRequestId: "platform-test-id", status: 200, headersSent: true,
+          responseHeaders: { "functions-request-id": "platform-test-id", "eo-pages-inner-scf-status": "200", "eo-pages-inner-status-intercept": "false" } });
+      }
+      const text = JSON.stringify(log.mock.calls);
+      for (const secret of ["synthetic-query-secret", "synthetic-token-secret", "synthetic-cookie-secret"]) expect(text).not.toContain(secret);
+    } finally { log.mockRestore(); }
+  });
+
+  it("诊断默认关闭", async () => {
+    for (const [key, value] of Object.entries(ENV)) vi.stubEnv(key, value);
+    vi.stubEnv("MAKERS_MCP_DEBUG_HEADERS", undefined);
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await withServer(async base => { const response = await originalFetch(base + "/healthz"); expect(response.status).toBe(200); await response.arrayBuffer(); });
+      expect(log).not.toHaveBeenCalled();
+    } finally { log.mockRestore(); }
+  });
+
   it("独立启动脚本不再被 Makers CLI 当成前端服务自动启动", () => {
     const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     expect(pkg.scripts.dev).toBeUndefined();

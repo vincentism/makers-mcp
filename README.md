@@ -116,6 +116,10 @@ edgeone makers env set   # 配三个 MAKERS_* 变量，改完重新部署
 
 健康状态、元数据、认证错误和业务响应使用 `Cache-Control: no-store`。如果重新发布后 GET 仍返回平台 HTML 404、`Cache Hit` 且没有 `functions-request-id`，需在平台清理旧缓存／检查域名规则；应用响应头不能清理从未进入函数的历史缓存。请核对本次产物 `.edgeone/cloud-functions/api-node/config.json` 与 `.edgeone/routes.json` 都只有一条 `api-node` 框架 catch-all，带 `isFramework: true`；全方法框架路由不需要 `methods`。勿手改生成文件。`edgeone makers generate-routes` 遇到已有 `.edgeone/routes.json` 会跳过，所以切换入口后先移除该旧生成文件再重新生成。`edgeone makers build` 后可运行生成路由命令进行检查。本地测试包含实际 Node HTTP 与 Fetch 入口，已检查构建产物的 GET/HEAD/未认证 POST；线上需重新部署后确认。
 
+响应头诊断默认关闭。临时在 Makers 环境变量设置 `MAKERS_MCP_DEBUG_HEADERS=1` 并重新部署，Express 入口记录 `request.received`、`response.finish`（中途断开为 `response.close`），包含方法、无查询参数的路径、SCF 请求 ID、诊断 ID、状态及限定的响应头：`functions-request-id`、`eo-pages-inner-scf-status`、`eo-pages-inner-status-intercept`、Content-Type/Content-Length/Transfer-Encoding/Cache-Control。不记录 Authorization、Cookie、URL 查询串或正文。`response.finish` 表示 Node 响应写入完成，不代表网关已将相同响应送到客户端；自动生成的传输头可能不在 `res.getHeader` 结果中，应与原始回源 HTTP 头对照。
+
+排查时分别发送元数据 GET 和 HEAD，按 `method + scfRequestId` 找各自的入站、完成日志；不能把 HEAD 200 当成 GET 200。将对应 GET 完成日志与边缘日志的 `eo-log-uuid`、回源状态和原始响应头关联。如果 Node 完成日志有正确状态与内部头而客户端为 404，继续查网关／缓存层；如果缺头，检查部署产物的 CLI 包装。完成后关闭该诊断开关。
+
 平台限制：请求体 6 MB、执行 120 秒——`deploy` 工具因此只适合直传小体积产物，大项目仍应走 CLI 或 Git 构建。
 
 ## 端到端测试（国际站测试环境）
