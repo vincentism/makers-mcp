@@ -88,17 +88,22 @@ export const cosPutUrlSigner: UploadUrlSigner = ({ bucket, region, key, secretId
 };
 
 /**
- * 用列目录接口按前缀精确匹配来确认对象。平台临时凭据的权限里有列目录和读取对象，没有单独的 HeadObject，
- * 用 HEAD 请求会被对象存储拒绝（403）。
+ * 用读取对象并只取第一个字节的方式确认对象存在并得到大小。实测平台临时凭据对「查询对象属性」和「列目录」
+ * 都返回 403，读取对象在权限列表里。如果读取也被拒绝，抛出 UploadCheckDenied，由调用方决定是否继续。
  */
 export const cosObjectHeader: ObjectHeader = (input) =>
   new Promise((resolve, reject) => {
     const cos = new COS({ SecretId: input.secretId, SecretKey: input.secretKey, SecurityToken: input.token, Timeout: 10_000 });
-    cos.getBucket({ Bucket: input.bucket, Region: input.region, Prefix: input.key, MaxKeys: 1 }, (error, data) => {
-      if (error) return reject(new MakersApiError(`无法确认上传对象：${error.message}`, "UploadCheckFailed"));
-      const hit = (data.Contents ?? []).find((item) => item.Key === input.key);
-      const size = Number(hit?.Size);
-      resolve(hit ? { sizeBytes: Number.isFinite(size) ? size : 0, etag: hit.ETag } : null);
+    cos.getObject({ Bucket: input.bucket, Region: input.region, Key: input.key, Range: "bytes=0-0" }, (error, data) => {
+      if (error) {
+        if (error.statusCode === 404) return resolve(null);
+        const code = error.statusCode === 403 ? "UploadCheckDenied" : "UploadCheckFailed";
+        return reject(new MakersApiError(`无法确认上传对象：${error.message}`, code));
+      }
+      const headers = (data.headers ?? {}) as Record<string, unknown>;
+      const range = String(headers["content-range"] ?? headers["Content-Range"] ?? "");
+      const total = Number(range.split("/")[1] ?? NaN);
+      resolve({ sizeBytes: Number.isFinite(total) ? total : 0, etag: typeof data.ETag === "string" ? data.ETag : undefined });
     });
   });
 
@@ -145,14 +150,23 @@ export async function completeDirectUpload(
   const key = `${uploadId}/${ARCHIVE_NAME}`;
   const scope = { ZoneId: input.zoneId, ProjectId: input.projectId };
   const temp = await api.call("DescribePagesCosTempToken", scope);
-  const head = await header({ ...readCredentials(temp), key });
-  if (!head) {
+  let head: ObjectHead | null = null;
+  let verified = true;
+  try {
+    head = await header({ ...readCredentials(temp), key });
+  } catch (error) {
+    // 平台临时凭据可能不允许读取已上传的对象。此时不做拦截，由平台在部署时报告文件问题。
+    if (!(error instanceof MakersApiError) || error.code !== "UploadCheckDenied") throw error;
+    verified = false;
+  }
+  if (!verified) {
+    // 无法读取对象时跳过大小校验，直接创建部署。
+  } else if (!head) {
     throw new MakersApiError(
       "未找到上传的对象。请确认已把 zip 文件 PUT 到 prepare_upload 返回的地址；如果你的运行环境无法访问对象存储域名，请改用 deploy 的内联方式。",
       "UploadNotFound",
     );
-  }
-  if (head.sizeBytes > DIRECT_PROJECT_LIMIT_BYTES) {
+  } else if (head.sizeBytes > DIRECT_PROJECT_LIMIT_BYTES) {
     throw new MakersApiError(`上传的压缩包超过上限（${head.sizeBytes} 字节，上限 ${DIRECT_PROJECT_LIMIT_BYTES}）`, "PayloadTooLarge");
   }
   const created = await api.call("CreatePagesDeployment", {
@@ -163,5 +177,5 @@ export async function completeDirectUpload(
     DistType: "Zip",
     TempBucketPath: key,
   });
-  return { DeploymentId: String(created.DeploymentId ?? ""), Env: input.env, archiveSizeBytes: head.sizeBytes };
+  return { DeploymentId: String(created.DeploymentId ?? ""), Env: input.env, archiveSizeBytes: verified ? (head?.sizeBytes ?? 0) : null, verified };
 }

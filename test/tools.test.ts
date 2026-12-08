@@ -262,7 +262,8 @@ describe("COS 直传", () => {
     );
     const body = (await res.json()) as ToolBody;
     expect(body.result.isError).toBeFalsy();
-    expect(envelope(body).data).toEqual({ workspaceId: "zone-a", projectId: "p1", deploymentId: "d-direct", target: "preview", accepted: true, archiveSizeBytes: 4096 });
+    expect(envelope(body).data).toEqual({ workspaceId: "zone-a", projectId: "p1", deploymentId: "d-direct", target: "preview", accepted: true, archiveSizeBytes: 4096, verified: true });
+    expect(envelope(body).warnings).toEqual([]);
     expect(head).toHaveBeenCalledWith(expect.objectContaining({ key: "1250000000/demo/1796700000000/mcp-upload/artifact.zip" }));
     expect(mock.calls.at(-1)!.body).toEqual({
       Action: "CreatePagesDeployment",
@@ -274,6 +275,21 @@ describe("COS 直传", () => {
       DistType: "Zip",
       TempBucketPath: "1250000000/demo/1796700000000/mcp-upload/artifact.zip",
     });
+  });
+
+  it("complete_upload 读取对象被拒绝时不拦截，照常创建部署并给出提示", async () => {
+    const { MakersApiError } = await import("../src/makers-api.js");
+    const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { DescribePagesCosTempToken: tempToken, CreatePagesDeployment: ok({ DeploymentId: "d-unverified" }) } });
+    const res = await handleRequest(
+      callTool("complete_upload", { workspaceId: "zone-a", projectId: "p1", uploadId: "1250000000/demo/1796700000000", target: "preview" }),
+      ENV,
+      { fetch: mock.fetch, head: async () => { throw new MakersApiError("Access Denied.", "UploadCheckDenied"); } },
+    );
+    const body = (await res.json()) as ToolBody;
+    expect(body.result.isError).toBeFalsy();
+    expect(envelope(body).data).toMatchObject({ deploymentId: "d-unverified", verified: false, archiveSizeBytes: null });
+    expect(envelope(body).warnings[0]).toContain("未能确认文件是否完整");
+    expect(mock.calls.filter((c) => c.body.Action === "CreatePagesDeployment")).toHaveLength(1);
   });
 
   it("complete_upload 找不到对象时提示改用内联方式，不创建部署", async () => {

@@ -68,8 +68,13 @@ const present = (value: Json): Json => Object.fromEntries(Object.entries(value).
 /** 平台只有 Offset/Limit，不伪造规划里的不透明分页游标。 */
 const page = (items: Json[]) => ({ items, nextCursor: null, hasMore: false });
 
-const ok = (data: unknown): CallToolResult => {
-  const envelope = { ok: true, requestId: requestId(), data, warnings: [] as string[] };
+const WARNINGS = Symbol("warnings");
+
+/** 成功结果附带非致命提示；envelope 的 warnings 字段使用。 */
+const withWarnings = (data: unknown, warnings: string[]) => ({ data, [WARNINGS]: warnings });
+
+const ok = (data: unknown, warnings: string[] = []): CallToolResult => {
+  const envelope = { ok: true, requestId: requestId(), data, warnings };
   return { content: [{ type: "text", text: JSON.stringify(envelope, null, 2) }], structuredContent: envelope };
 };
 
@@ -83,6 +88,7 @@ const ERROR_CODES: Record<string, { code: string; nextAction: string; retryable?
   PayloadTooLarge: { code: "PAYLOAD_TOO_LARGE", nextAction: "reduce_payload" },
   UploadNotFound: { code: "UPLOAD_NOT_READY", nextAction: "upload_again" },
   UploadCheckFailed: { code: "UPSTREAM_UNAVAILABLE", nextAction: "check_resource" },
+  UploadCheckDenied: { code: "UPSTREAM_UNAVAILABLE", nextAction: "check_resource" },
 };
 
 const classify = (error: unknown) => {
@@ -112,7 +118,12 @@ export const zoneParams = (zone?: string): Json => (zone ? { ZoneId: zone } : {}
 
 const run = async (fn: () => unknown | Promise<unknown>): Promise<CallToolResult> => {
   try {
-    return ok(await fn());
+    const result = await fn();
+    if (result && typeof result === "object" && WARNINGS in result) {
+      const { data, [WARNINGS]: warnings } = result as { data: unknown; [WARNINGS]: string[] };
+      return ok(data, warnings);
+    }
+    return ok(result);
   } catch (error) {
     // token 被网关拒绝或平台不可用时交给外层：整次响应分别改成 401 / 503。
     if (error instanceof TokenRejectedError || error instanceof MakersApiUnavailableError) throw error;
@@ -346,14 +357,20 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
           { zoneId: args.workspaceId, projectId: args.projectId, uploadId: args.uploadId, env: args.target === "preview" ? "Preview" : "Production" },
           options.head,
         );
-        return {
+        const data = {
           workspaceId: args.workspaceId,
           projectId: args.projectId,
           deploymentId: completed.DeploymentId,
           target: args.target,
           accepted: true,
           archiveSizeBytes: completed.archiveSizeBytes,
+          verified: completed.verified,
         };
+        return completed.verified
+          ? data
+          : withWarnings(data, [
+              "平台临时凭据不允许读取已上传的对象，未能确认文件是否完整。已直接创建部署；如果部署失败，请确认 zip 已完整上传到 prepare_upload 返回的地址。",
+            ]);
       }),
   );
 
