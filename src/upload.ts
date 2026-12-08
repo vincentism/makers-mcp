@@ -87,17 +87,18 @@ export const cosPutUrlSigner: UploadUrlSigner = ({ bucket, region, key, secretId
   return `https://${bucket}.cos.${region}.myqcloud.com/${object}?${auth}&x-cos-security-token=${encodeURIComponent(token)}`;
 };
 
+/**
+ * 用列目录接口按前缀精确匹配来确认对象。平台临时凭据的权限里有列目录和读取对象，没有单独的 HeadObject，
+ * 用 HEAD 请求会被对象存储拒绝（403）。
+ */
 export const cosObjectHeader: ObjectHeader = (input) =>
   new Promise((resolve, reject) => {
     const cos = new COS({ SecretId: input.secretId, SecretKey: input.secretKey, SecurityToken: input.token, Timeout: 10_000 });
-    cos.headObject({ Bucket: input.bucket, Region: input.region, Key: input.key }, (error, data) => {
-      if (error) {
-        if (error.statusCode === 404) return resolve(null);
-        return reject(new MakersApiError(`无法确认上传对象：${error.message}`, "UploadCheckFailed"));
-      }
-      const headers = (data.headers ?? {}) as Record<string, unknown>;
-      const length = Number(headers["content-length"] ?? headers["Content-Length"] ?? NaN);
-    resolve({ sizeBytes: Number.isFinite(length) ? length : 0, etag: typeof data.ETag === "string" ? data.ETag : undefined });
+    cos.getBucket({ Bucket: input.bucket, Region: input.region, Prefix: input.key, MaxKeys: 1 }, (error, data) => {
+      if (error) return reject(new MakersApiError(`无法确认上传对象：${error.message}`, "UploadCheckFailed"));
+      const hit = (data.Contents ?? []).find((item) => item.Key === input.key);
+      const size = Number(hit?.Size);
+      resolve(hit ? { sizeBytes: Number.isFinite(size) ? size : 0, etag: hit.ETag } : null);
     });
   });
 
