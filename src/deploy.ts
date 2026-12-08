@@ -7,7 +7,7 @@ export interface DeployFile {
   /** 相对路径，例如 index.html、assets/app.js */
   path: string;
   content: string;
-  encoding?: "utf8" | "base64";
+  encoding?: "utf-8" | "base64";
 }
 
 export interface UploadRequest {

@@ -29,41 +29,41 @@ const tools = await mcp(access, "tools/list");
 show("tools/list", tools.body?.result?.tools?.map((t: { name: string }) => t.name) ?? tools.body);
 
 const ws = await callTool(access, "list_workspaces");
-const zones = ((ws.data as { Zones?: { ZoneId: string }[] })?.Zones ?? []).map((z) => z.ZoneId);
+const zones = ((ws.data as { items?: { workspaceId: string }[] })?.items ?? []).map((z) => z.workspaceId);
 check("list_workspaces 只返回授权的一个空间", zones.length === 1, zones);
-const projects = await callTool(access, "list_projects");
-check("单空间不指定 workspace_id 也能列项目", !projects.isError, projects.isError ? projects.data : undefined);
+const workspaceId = zones[0] ?? "";
+check("指定 workspaceId 能列项目", !(await callTool(access, "list_projects", { workspaceId })).isError);
 
 // ---- 业务工具：建项目 → 两次部署 → 查部署与日志 → 回滚 → 环境变量
-const created = await callTool(access, "create_project", { name: `e2e-oauth-${Date.now().toString(36)}` });
-const projectId = (created.data as { ProjectId?: string })?.ProjectId;
+const created = await callTool(access, "create_project", { workspaceId, name: `e2e-oauth-${Date.now().toString(36)}` });
+const projectId = (created.data as { projectId?: string })?.projectId;
 check("create_project", Boolean(projectId), created.data);
 if (projectId) {
-  const page = (n: number) => [{ path: "index.html", content: `<h1>makers oauth e2e #${n}</h1>` }];
-  const d1 = await callTool(access, "deploy", { project_id: projectId, files: page(1) });
+  const page = (n: number) => ({ type: "inline", files: [{ path: "index.html", content: `<h1>makers oauth e2e #${n}</h1>` }] });
+  const d1 = await callTool(access, "deploy", { workspaceId, projectId, target: "production", source: page(1) });
   check("deploy #1", !d1.isError, d1.data);
-  const d2 = await callTool(access, "deploy", { project_id: projectId, files: page(2) });
+  const d2 = await callTool(access, "deploy", { workspaceId, projectId, target: "production", source: page(2) });
   check("deploy #2", !d2.isError, d2.data);
-  const list = await callTool(access, "list_deployments", { project_id: projectId });
+  const list = await callTool(access, "list_deployments", { workspaceId, projectId });
   check("list_deployments", !list.isError, list.isError ? list.data : undefined);
-  const firstId = (d1.data as { DeploymentId?: string })?.DeploymentId;
+  const firstId = (d1.data as { deploymentId?: string })?.deploymentId;
   if (firstId) {
-    const log = await callTool(access, "get_deployment_log", { project_id: projectId, deployment_id: firstId });
+    const log = await callTool(access, "get_deployment_log", { workspaceId, projectId, deploymentId: firstId });
     check("get_deployment_log #1", !log.isError, log.isError ? log.data : undefined);
-    const rb = await callTool(access, "rollback_deployment", { project_id: projectId, deployment_id: firstId });
+    const rb = await callTool(access, "rollback_deployment", { workspaceId, projectId, targetDeploymentId: firstId });
     check("rollback_deployment → #1", !rb.isError, rb.data);
   }
-  const env = [{ key: "E2E_KEY", value: "v1" }];
-  check("set_env_vars", !(await callTool(access, "set_env_vars", { project_id: projectId, env_vars: env })).isError);
-  const got = await callTool(access, "get_env_vars", { project_id: projectId });
-  check("get_env_vars 读到刚设置的值", JSON.stringify(got.data).includes("E2E_KEY"), got.data);
-  check("delete_env_vars", !(await callTool(access, "delete_env_vars", { project_id: projectId, keys: ["E2E_KEY"] })).isError);
+  const items = [{ key: "E2E_KEY", value: "v1" }];
+  check("set_env_vars", !(await callTool(access, "set_env_vars", { workspaceId, projectId, items })).isError);
+  const got = await callTool(access, "list_env_vars", { workspaceId, projectId });
+  check("list_env_vars 读到刚设置的值", JSON.stringify(got.data).includes("E2E_KEY"), got.data);
+  check("delete_env_vars", !(await callTool(access, "delete_env_vars", { workspaceId, projectId, keys: ["E2E_KEY"] })).isError);
 }
 
 // ---- 越权：未授权的空间、不属于授权空间的项目（ef-api PagesAppAuthGuard 拒绝）
-const otherZone = await callTool(access, "list_projects", { workspace_id: "zone-not-granted" });
+const otherZone = await callTool(access, "list_projects", { workspaceId: "zone-not-granted" });
 check("越权：未授权空间 → 拒绝", otherZone.isError, otherZone.data);
-const otherProject = await callTool(access, "list_deployments", { project_id: "makers-not-mine" });
+const otherProject = await callTool(access, "list_deployments", { workspaceId, projectId: "makers-not-mine" });
 check("越权：不属于授权空间的项目 → 拒绝", otherProject.isError, otherProject.data);
 
 // ---- refresh 轮换与重放

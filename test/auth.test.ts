@@ -115,7 +115,7 @@ describe("验票（DescribePagesAuthorizedZones）", () => {
       probe: ZONES_PAYLOAD,
       api: { DescribePagesProjects: { Code: 106, Message: "token expired" } },
     });
-    const res = await handleRequest(callTool("list_projects", {}), ENV, { fetch });
+    const res = await handleRequest(callTool("list_projects", { workspaceId: "zone-a" }), ENV, { fetch });
     expect(res.status).toBe(401);
   });
 
@@ -124,7 +124,7 @@ describe("验票（DescribePagesAuthorizedZones）", () => {
       probe: ZONES_PAYLOAD,
       api: { DescribePagesProjects: new Response("{}", { status: 500 }) },
     });
-    const res = await handleRequest(callTool("list_projects", {}), ENV, { fetch });
+    const res = await handleRequest(callTool("list_projects", { workspaceId: "zone-a" }), ENV, { fetch });
     expect(res.status).toBe(503);
   });
 

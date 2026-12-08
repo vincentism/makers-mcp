@@ -105,16 +105,18 @@ export async function mcp(accessToken: string, method: string, params: unknown =
   return { status: res.status, body: text ? JSON.parse(text) : null };
 }
 
-/** 调一个 MCP 工具，把工具返回的文本按 JSON 解析（错误信息是纯文本，原样返回） */
+/** 调一个 MCP 工具：成功返回 envelope 里的业务 data，失败保留完整 envelope 便于断言 */
 export async function callTool(accessToken: string, name: string, args: Record<string, unknown> = {}) {
   const r = await mcp(accessToken, "tools/call", { name, arguments: args });
   const text: string = r.body?.result?.content?.[0]?.text ?? "";
-  let data: unknown = text;
+  let parsed: unknown = text;
   try {
-    data = JSON.parse(text);
+    parsed = JSON.parse(text);
   } catch {
     /* 纯文本 */
   }
+  const envelope = parsed as { ok?: boolean; data?: unknown };
+  const data = envelope.ok === true ? envelope.data : parsed;
   return { status: r.status, isError: Boolean(r.body?.result?.isError), data };
 }
 

@@ -83,12 +83,36 @@ MCP Inspector 或客户端连接 `MAKERS_PUBLIC_URL` 的完整路径：当前默
 | `list_deployments` | `DescribePagesDeployments` |
 | `get_deployment_log` | `DescribePagesDeploymentLog` |
 | `deploy` | `DescribePagesCosTempToken` + COS 上传 + `CreatePagesDeployment` |
+| `prepare_upload` / `complete_upload` | `DescribePagesCosTempToken`（签名上传地址）/ `DescribePagesCosTempToken` + `CreatePagesDeployment` |
 | `rollback_deployment` | `RevertPagesDeployment` |
-| `get_env_vars` / `set_env_vars` / `delete_env_vars` | `DescribePagesProjectEnvs` / `ModifyPagesProjectEnvs` / `DeletePagesProjectEnvs` |
+| `list_env_vars` / `set_env_vars` / `delete_env_vars` | `DescribePagesProjectEnvs` / `ModifyPagesProjectEnvs` / `DeletePagesProjectEnvs` |
 
-空间类工具都有可选的 `workspace_id`（映射为 body 的 `ZoneId`）：只授权一个空间时可不填，多个时必须填。
+工具契约对齐 `pages-mcp-fullstack/docs/mcp-tools-reference.html`（v1.1.0-draft）：
+
+- 参数用 camelCase（`workspaceId` / `projectId` / `deploymentId` / `items` / `keys`），空间类工具的 `workspaceId` 必填，映射为 body 的 `ZoneId`。
+- 响应统一 envelope：成功 `{ok: true, requestId, data, warnings}`，失败 `{ok: false, requestId, error: {code, message, retryable, nextAction, details}}`（`isError: true`），同时写入 `structuredContent`。`data` 按规划的 camelCase 输出字段映射；平台只有 `Offset/Limit`，因此不伪造不透明 `cursor`，返回 `nextCursor: null`。
+- `deploy` 用必填小写 `target`（`preview` / `production`，不沿用 SDK 默认 Production）和有类型的 `source`；目前只实现 `source.type = "inline"`，`git` 来源等待 Git 协议就绪。
+- COS 直传由独立的 `prepare_upload` / `complete_upload` 提供，边界见下面的「上传方式」。
+- `get_deployment_log` 仍只返回构建日志下载地址；规划中的 `get_build_logs` 分页日志正文需要 SDK 读取能力，就绪后再替换。
+- 规划里标为暂缓 / 待平台或 SDK 能力的工具（`get_account`、`create_git_project`、`upload_file`、`get_build_logs`、`get_runtime_logs`、`redeploy`、`promote_deployment`、域名与证书类等）暂不注册，不以新增字段冒充能力。
 
 新增工具时，对应的 Action 要同时在 trtc-cgi 的 OAuth 白名单里放行，并且在 ef-api 上带空间范围注解（`@ZoneMode` 或 `@OAuthAccountLevel`），否则 OAuth token 调不通。
+
+## 上传方式
+
+| 方式 | 工具 | 什么时候用 | 限制 |
+| --- | --- | --- | --- |
+| 文本内联 | `deploy`，`source.type = "inline"` | HTML、CSS、JS、JSON、Markdown 等文本文件；默认方式 | 单次 MCP 请求约 6 MB（实测约 5.2 MB 成功、约 6.5 MB 被边缘拒绝） |
+| 二进制 Base64 | `deploy`，`source.type = "inline"`，文件 `encoding = "base64"` | 图片、字体等二进制文件 | 同上；Base64 会让体积增加约三分之一 |
+| COS 直传 | `prepare_upload` → 客户端 PUT → `complete_upload` | 内联放不下，并且客户端的运行环境可以访问公网域名、能执行 HTTP PUT（例如有自己的沙箱） | 声明的文件单文件 32 MiB、累计 128 MiB（拟定值）；客户端需要先打成 zip |
+| Git | 暂不提供 | 代码仓库部署 | 依赖平台 Git 接口，就绪前引导用户在控制台创建 Git 项目 |
+
+COS 直传的边界：
+
+- `prepare_upload` 返回一个限时 30 分钟、只能对一个对象执行 PUT 的地址，由云函数用平台临时密钥签名；临时密钥不返回给客户端。
+- 客户端把项目打成 zip（zip 根目录即站点根目录）PUT 到该地址，再调用 `complete_upload`。MCP 会先确认对象存在，再创建部署。
+- 客户端的沙箱如果限制了解析域名（例如无法访问对象存储域名），直传会失败。此时 `complete_upload` 返回 `UPLOAD_NOT_READY`，提示改用 `deploy` 的内联方式，或引导用户通过控制台部署。
+- 直传使用的是 `deploy` 已有的两个 Action，不需要在网关新增白名单。
 
 ## 状态码约定
 

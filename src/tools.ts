@@ -1,21 +1,96 @@
+import { randomBytes } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
 import { deployFiles, type Uploader } from "./deploy.js";
 import { MakersApiError, MakersApiUnavailableError, TokenRejectedError, type MakersApi } from "./makers-api.js";
-
-const workspaceId = z
-  .string()
-  .optional()
-  .describe("工作空间 ID（ZoneId）。只授权了一个空间时可不填；授权了多个时必填，先调 list_workspaces 查看。");
-const projectId = z.string().describe("项目 ID");
+import {
+  completeDirectUpload,
+  DIRECT_PROJECT_LIMIT_BYTES,
+  DIRECT_URL_TTL_SECONDS,
+  prepareDirectUpload,
+  type ObjectHeader,
+  type UploadUrlSigner,
+} from "./upload.js";
 
 type Json = Record<string, unknown>;
 
-const ok = (data: unknown): CallToolResult => ({
-  content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+const workspaceId = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/)
+  .describe("显式目标工作空间 ID；来自 list_workspaces，不作为身份凭据。");
+const projectId = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/)
+  .describe("目标项目 ID；平台必须验证其属于指定 workspaceId。");
+const deploymentId = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/)
+  .describe("目标部署 ID；必须属于指定项目。");
+const limit = z.number().int().min(1).max(100).default(20).describe("每页数量。");
+const target = z
+  .enum(["preview", "production"])
+  .describe("明确的部署环境；生产调用须先取得用户明确意图；宿主无安全确认能力时转控制台。");
+
+const inlineSource = z.object({
+  type: z.literal("inline"),
+  files: z
+    .array(
+      z.object({
+        path: z.string().min(1).max(512).describe("相对文件路径；禁止绝对路径、..、反斜线和控制字符。"),
+        content: z.string(),
+        encoding: z.enum(["utf-8", "base64"]).optional(),
+      }),
+    )
+    .min(1)
+    .max(1000),
 });
+
+const envVars = z.array(z.object({ key: z.string().min(1), value: z.string() })).min(1);
+
+const requestId = () => `req_${randomBytes(8).toString("hex")}`;
+const str = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
+const records = (value: unknown): Json[] =>
+  Array.isArray(value) ? (value.filter((item) => typeof item === "object" && item !== null) as Json[]) : [];
+const firstRecords = (response: Json, keys: string[]): Json[] => {
+  for (const key of keys) if (Array.isArray(response[key])) return records(response[key]);
+  return [];
+};
+const present = (value: Json): Json => Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined));
+
+/** 平台只有 Offset/Limit，不伪造规划里的不透明分页游标。 */
+const page = (items: Json[]) => ({ items, nextCursor: null, hasMore: false });
+
+const ok = (data: unknown): CallToolResult => {
+  const envelope = { ok: true, requestId: requestId(), data, warnings: [] as string[] };
+  return { content: [{ type: "text", text: JSON.stringify(envelope, null, 2) }], structuredContent: envelope };
+};
+
+const ERROR_CODES: Record<string, { code: string; nextAction: string; retryable?: boolean }> = {
+  InvalidParameter: { code: "INVALID_ARGUMENT", nextAction: "fix_arguments" },
+  NotFound: { code: "NOT_FOUND", nextAction: "check_resource" },
+  LimitExceeded: { code: "QUOTA_EXCEEDED", nextAction: "reduce_payload" },
+  QuotaExceeded: { code: "QUOTA_EXCEEDED", nextAction: "reduce_payload" },
+  RequestLimitExceeded: { code: "RATE_LIMITED", nextAction: "retry_later", retryable: true },
+  InvalidState: { code: "INVALID_STATE", nextAction: "read_latest" },
+  PayloadTooLarge: { code: "PAYLOAD_TOO_LARGE", nextAction: "reduce_payload" },
+  UploadNotFound: { code: "UPLOAD_NOT_READY", nextAction: "upload_again" },
+  UploadCheckFailed: { code: "UPSTREAM_UNAVAILABLE", nextAction: "check_resource" },
+};
+
+const classify = (error: unknown) => {
+  const code = error instanceof MakersApiError ? String(error.code ?? "") : "";
+  if (/^(107|ActionNotAllowed)$/i.test(code)) return { code: "INSUFFICIENT_SCOPE", nextAction: "reauthorize", retryable: false };
+  const mapped = ERROR_CODES[code] ?? { code: "INVALID_ARGUMENT", nextAction: "fix_arguments" };
+  return { retryable: false, ...mapped };
+};
 
 const fail = (error: unknown): CallToolResult => {
   const message =
@@ -24,13 +99,18 @@ const fail = (error: unknown): CallToolResult => {
       : error instanceof Error
         ? error.message
         : String(error);
-  return { isError: true, content: [{ type: "text", text: message }] };
+  const envelope = {
+    ok: false,
+    requestId: requestId(),
+    error: { ...classify(error), message, details: {} as Json },
+  };
+  return { isError: true, content: [{ type: "text", text: JSON.stringify(envelope, null, 2) }], structuredContent: envelope };
 };
 
-/** workspace_id → body.ZoneId；不填时不传，由平台按授权空间补齐或报错。 */
+/** workspaceId → body.ZoneId；不填时不传，由平台按授权空间补齐或报错。 */
 export const zoneParams = (zone?: string): Json => (zone ? { ZoneId: zone } : {});
 
-const run = async (fn: () => Promise<unknown>): Promise<CallToolResult> => {
+const run = async (fn: () => unknown | Promise<unknown>): Promise<CallToolResult> => {
   try {
     return ok(await fn());
   } catch (error) {
@@ -40,12 +120,23 @@ const run = async (fn: () => Promise<unknown>): Promise<CallToolResult> => {
   }
 };
 
-const envVars = z.array(z.object({ key: z.string().min(1), value: z.string() }));
+const DEPLOYMENT_STATUS: Record<string, string> = {
+  Pending: "queued",
+  Process: "building",
+  Success: "ready",
+  Failed: "failed",
+  Timeout: "failed",
+  Cancelled: "canceled",
+  Invalid: "invalid",
+};
+const terminalStatuses = new Set(["ready", "failed", "canceled", "invalid"]);
 
 export interface ToolOptions {
   /** 验票时已经拿到的授权空间列表，list_workspaces 直接复用，避免同一请求里重复查询。 */
   authorizedZones: Record<string, unknown>;
   upload?: Uploader;
+  signer?: UploadUrlSigner;
+  head?: ObjectHeader;
 }
 
 export function registerTools(server: McpServer, api: MakersApi, options: ToolOptions): void {
@@ -53,93 +144,118 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
     "list_workspaces",
     {
       description: "列出本次授权可以访问的 Makers 工作空间。",
-      annotations: { readOnlyHint: true },
+      inputSchema: {},
+      annotations: { readOnlyHint: true, idempotentHint: true },
     },
-    () => run(async () => options.authorizedZones),
+    () =>
+      run(() => {
+        const items = records(options.authorizedZones.Zones)
+          .map((zone) => present({ workspaceId: str(zone.ZoneId), name: str(zone.ZoneName) }))
+          .filter((item) => item.workspaceId && item.name);
+        return page(items);
+      }),
   );
 
   server.registerTool(
     "list_projects",
     {
       description: "列出工作空间里的项目。",
-      inputSchema: {
-        workspace_id: workspaceId,
-        offset: z.number().int().min(0).optional(),
-        limit: z.number().int().min(1).max(100).optional(),
-      },
-      annotations: { readOnlyHint: true },
+      inputSchema: { workspaceId, limit },
+      annotations: { readOnlyHint: true, idempotentHint: true },
     },
     (args) =>
-      run(() =>
-        api.call("DescribePagesProjects", {
-          ...zoneParams(args.workspace_id),
-          Offset: args.offset ?? 0,
-          Limit: args.limit ?? 20,
-        }),
-      ),
+      run(async () => {
+        const response = await api.call("DescribePagesProjects", {
+          ...zoneParams(args.workspaceId),
+          Offset: 0,
+          Limit: args.limit,
+        });
+        const items = firstRecords(response, ["Projects"]).map((p) =>
+          present({
+            workspaceId: str(p.ZoneId) ?? args.workspaceId,
+            projectId: str(p.ProjectId),
+            name: str(p.Name),
+            status: str(p.Status),
+            provider: str(p.Provider),
+            presetDomain: str(p.PresetDomain) ?? null,
+            area: str(p.Area),
+            createdAt: str(p.CreatedOn),
+            updatedAt: str(p.ModifiedOn),
+          }),
+        );
+        return page(items.filter((item) => item.projectId && item.name));
+      }),
   );
 
   server.registerTool(
     "create_project",
     {
       description: "在工作空间里新建一个直传（Upload）项目，之后用 deploy 上传文件部署。",
-      inputSchema: {
-        workspace_id: workspaceId,
-        name: z.string().min(1).describe("项目名"),
-        area: z.enum(["mainland", "overseas", "global"]).optional().describe("加速区域"),
-      },
+      inputSchema: { workspaceId, name: z.string().min(1).max(54).describe("项目名"), area: z.enum(["mainland", "overseas", "global"]).optional() },
+      annotations: { idempotentHint: false },
     },
     (args) =>
-      run(() =>
-        api.call("CreatePagesProject", {
-          ...zoneParams(args.workspace_id),
+      run(async () => {
+        const response = await api.call("CreatePagesProject", {
+          ...zoneParams(args.workspaceId),
           Name: args.name,
           Provider: "Upload",
           Channel: "Custom",
           Source: "mcp",
           ...(args.area ? { Area: args.area } : {}),
-        }),
-      ),
+        });
+        return { workspaceId: args.workspaceId, projectId: String(response.ProjectId ?? "") };
+      }),
   );
 
   server.registerTool(
     "list_deployments",
     {
       description: "列出项目的部署记录（按创建时间倒序）。",
-      inputSchema: {
-        workspace_id: workspaceId,
-        project_id: projectId,
-        offset: z.number().int().min(0).optional(),
-        limit: z.number().int().min(1).max(100).optional(),
-      },
-      annotations: { readOnlyHint: true },
+      inputSchema: { workspaceId, projectId, limit },
+      annotations: { readOnlyHint: true, idempotentHint: true },
     },
     (args) =>
-      run(() =>
-        api.call("DescribePagesDeployments", {
-          ...zoneParams(args.workspace_id),
-          ProjectId: args.project_id,
-          Offset: args.offset ?? 0,
-          Limit: args.limit ?? 20,
+      run(async () => {
+        const response = await api.call("DescribePagesDeployments", {
+          ...zoneParams(args.workspaceId),
+          ProjectId: args.projectId,
+          Offset: 0,
+          Limit: args.limit,
           OrderBy: "CreatedOn",
           OrderType: "Desc",
-        }),
-      ),
+        });
+        const items = firstRecords(response, ["Deployments", "DeploymentSet"]).map((d) => {
+          const status = DEPLOYMENT_STATUS[String(d.Status ?? "")] ?? "unknown";
+          const env = str(d.Env);
+          return present({
+            workspaceId: args.workspaceId,
+            projectId: args.projectId,
+            deploymentId: str(d.DeploymentId),
+            target: env === "Production" ? "production" : env === "Preview" ? "preview" : undefined,
+            status,
+            terminal: terminalStatuses.has(status),
+            previewUrl: str(d.PreviewUrl) ?? str(d.PresetDomain) ?? null,
+            createdAt: str(d.CreatedOn),
+          });
+        });
+        return page(items.filter((item) => item.deploymentId && item.target));
+      }),
   );
 
   server.registerTool(
     "get_deployment_log",
     {
-      description: "获取某次部署的构建日志下载地址。",
-      inputSchema: { workspace_id: workspaceId, project_id: projectId, deployment_id: z.string() },
-      annotations: { readOnlyHint: true },
+      description: "获取某次部署的构建日志下载地址。仅返回地址；规划的 get_build_logs 分页日志正文待 SDK 读取能力就绪后再提供。",
+      inputSchema: { workspaceId, projectId, deploymentId },
+      annotations: { readOnlyHint: true, idempotentHint: true },
     },
     (args) =>
       run(() =>
         api.call("DescribePagesDeploymentLog", {
-          ...zoneParams(args.workspace_id),
-          ProjectId: args.project_id,
-          DeploymentId: args.deployment_id,
+          ...zoneParams(args.workspaceId),
+          ProjectId: args.projectId,
+          DeploymentId: args.deploymentId,
         }),
       ),
   );
@@ -147,98 +263,190 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
   server.registerTool(
     "deploy",
     {
-      description:
-        "把文件直接上传部署到项目（仅限直传项目）。适合静态站点或小体积产物；整个请求不能超过约 6 MB。二进制文件用 base64。",
-      inputSchema: {
-        workspace_id: workspaceId,
-        project_id: projectId,
-        env: z.enum(["Production", "Preview"]).optional().describe("默认 Production"),
-        files: z
-          .array(
-            z.object({
-              path: z.string().min(1).describe("相对路径，例如 index.html"),
-              content: z.string(),
-              encoding: z.enum(["utf8", "base64"]).optional(),
-            }),
-          )
-          .min(1),
-      },
+      description: "把内联文件直接部署到项目（仅限直传项目）。二进制文件用 base64；整个请求不能超过约 6 MB。",
+      inputSchema: { workspaceId, projectId, target, source: inlineSource },
+      annotations: { idempotentHint: false },
     },
     (args) =>
-      run(() =>
-        deployFiles(
+      run(async () => {
+        const deployment = await deployFiles(
           api,
           {
-            ...(args.workspace_id ? { zoneId: args.workspace_id } : {}),
-            projectId: args.project_id,
-            env: args.env ?? "Production",
-            files: args.files,
+            zoneId: args.workspaceId,
+            projectId: args.projectId,
+            env: args.target === "preview" ? "Preview" : "Production",
+            files: args.source.files,
           },
           options.upload,
-        ),
-      ),
+        );
+        return {
+          workspaceId: args.workspaceId,
+          projectId: args.projectId,
+          deploymentId: deployment.DeploymentId,
+          target: args.target,
+          accepted: true,
+        };
+      }),
+  );
+
+  server.registerTool(
+    "prepare_upload",
+    {
+      description:
+        "COS 直传第一步：为一次部署申请一个限时、只能写入一个对象的上传地址。仅当你的运行环境可以访问公网域名并能执行 HTTP PUT 时使用；如果无法访问对象存储域名，请改用 deploy 的内联方式。本项目需要打成 zip，zip 的根目录即站点根目录。",
+      inputSchema: {
+        workspaceId,
+        projectId,
+        files: z
+          .array(z.object({ path: z.string().min(1).max(512).describe("zip 内的相对路径"), sizeBytes: z.number().int().min(0).describe("该文件解压后的大小") }))
+          .min(1)
+          .max(1000)
+          .describe("声明 zip 中包含的文件，只用于校验，不包含内容"),
+      },
+      annotations: { idempotentHint: false },
+    },
+    (args) =>
+      run(async () => {
+        const prepared = await prepareDirectUpload(
+          api,
+          { zoneId: args.workspaceId, projectId: args.projectId, files: args.files },
+          options.signer,
+        );
+        return {
+          workspaceId: args.workspaceId,
+          projectId: args.projectId,
+          uploadId: prepared.uploadId,
+          objectKey: prepared.key,
+          upload: { method: "PUT", url: prepared.url, headers: { "Content-Type": "application/zip" } },
+          expiresInSeconds: DIRECT_URL_TTL_SECONDS,
+          required: {
+            archive: "zip",
+            maxArchiveBytes: DIRECT_PROJECT_LIMIT_BYTES,
+            root: "zip 的根目录即站点根目录",
+            next: "上传完成后调用 complete_upload",
+          },
+          files: prepared.files,
+          totalBytes: prepared.totalBytes,
+        };
+      }),
+  );
+
+  server.registerTool(
+    "complete_upload",
+    {
+      description:
+        "COS 直传第三步：确认 zip 已上传到 prepare_upload 返回的地址，并创建部署。找不到上传对象时会返回 UPLOAD_NOT_READY，此时请改用 deploy 的内联方式。",
+      inputSchema: { workspaceId, projectId, uploadId: z.string().min(1).max(512).describe("prepare_upload 返回的 uploadId"), target },
+      annotations: { idempotentHint: false },
+    },
+    (args) =>
+      run(async () => {
+        const completed = await completeDirectUpload(
+          api,
+          { zoneId: args.workspaceId, projectId: args.projectId, uploadId: args.uploadId, env: args.target === "preview" ? "Preview" : "Production" },
+          options.head,
+        );
+        return {
+          workspaceId: args.workspaceId,
+          projectId: args.projectId,
+          deploymentId: completed.DeploymentId,
+          target: args.target,
+          accepted: true,
+          archiveSizeBytes: completed.archiveSizeBytes,
+        };
+      }),
   );
 
   server.registerTool(
     "rollback_deployment",
     {
-      description: "把项目的线上版本切回指定的历史部署。",
-      inputSchema: { workspace_id: workspaceId, project_id: projectId, deployment_id: z.string() },
-      annotations: { destructiveHint: true },
+      description: "把项目的线上版本切回指定的历史部署。结果需到控制台核对，不承诺原子切换。",
+      inputSchema: { workspaceId, projectId, targetDeploymentId: deploymentId },
+      annotations: { destructiveHint: true, idempotentHint: false },
     },
     (args) =>
-      run(() =>
-        api.call("RevertPagesDeployment", {
-          ...zoneParams(args.workspace_id),
-          ProjectId: args.project_id,
-          DeploymentId: args.deployment_id,
-        }),
-      ),
+      run(async () => {
+        const response = await api.call("RevertPagesDeployment", {
+          ...zoneParams(args.workspaceId),
+          ProjectId: args.projectId,
+          DeploymentId: args.targetDeploymentId,
+        });
+        return present({
+          workspaceId: args.workspaceId,
+          projectId: args.projectId,
+          deploymentId: str(response.DeploymentId),
+          accepted: true,
+        });
+      }),
   );
 
   server.registerTool(
-    "get_env_vars",
+    "list_env_vars",
     {
       description: "查看项目的环境变量。",
-      inputSchema: { workspace_id: workspaceId, project_id: projectId },
-      annotations: { readOnlyHint: true },
+      inputSchema: { workspaceId, projectId },
+      annotations: { readOnlyHint: true, idempotentHint: true },
     },
     (args) =>
-      run(() =>
-        api.call("DescribePagesProjectEnvs", { ...zoneParams(args.workspace_id), ProjectId: args.project_id }),
-      ),
+      run(async () => {
+        const response = await api.call("DescribePagesProjectEnvs", {
+          ...zoneParams(args.workspaceId),
+          ProjectId: args.projectId,
+        });
+        const items = firstRecords(response, ["EnvVars"]).map((v) =>
+          present({ key: str(v.Key), comment: str(v.Comment) }),
+        );
+        return { workspaceId: args.workspaceId, projectId: args.projectId, items: items.filter((i) => i.key), truncated: false };
+      }),
   );
 
   server.registerTool(
     "set_env_vars",
     {
       description: "新增或修改项目的环境变量（按 key 覆盖）。",
-      inputSchema: { workspace_id: workspaceId, project_id: projectId, env_vars: envVars.min(1) },
+      inputSchema: { workspaceId, projectId, items: envVars },
+      annotations: { idempotentHint: true },
     },
     (args) =>
-      run(() =>
-        api.call("ModifyPagesProjectEnvs", {
-          ...zoneParams(args.workspace_id),
-          ProjectId: args.project_id,
-          EnvVars: args.env_vars.map((v) => ({ Key: v.key, Value: v.value })),
-        }),
-      ),
+      run(async () => {
+        await api.call("ModifyPagesProjectEnvs", {
+          ...zoneParams(args.workspaceId),
+          ProjectId: args.projectId,
+          EnvVars: args.items.map((v) => ({ Key: v.key, Value: v.value })),
+        });
+        return {
+          workspaceId: args.workspaceId,
+          projectId: args.projectId,
+          accepted: true,
+          keys: args.items.map((v) => v.key),
+          configurationScope: "project",
+          requiresRedeploy: true,
+        };
+      }),
   );
 
   server.registerTool(
     "delete_env_vars",
     {
       description: "删除项目的环境变量。",
-      inputSchema: { workspace_id: workspaceId, project_id: projectId, keys: z.array(z.string().min(1)).min(1) },
-      annotations: { destructiveHint: true },
+      inputSchema: { workspaceId, projectId, keys: z.array(z.string().min(1)).min(1) },
+      annotations: { destructiveHint: true, idempotentHint: false },
     },
     (args) =>
-      run(() =>
-        api.call("DeletePagesProjectEnvs", {
-          ...zoneParams(args.workspace_id),
-          ProjectId: args.project_id,
+      run(async () => {
+        await api.call("DeletePagesProjectEnvs", {
+          ...zoneParams(args.workspaceId),
+          ProjectId: args.projectId,
           EnvVars: args.keys.map((key) => ({ Key: key, Value: "_" })),
-        }),
-      ),
+        });
+        return {
+          workspaceId: args.workspaceId,
+          projectId: args.projectId,
+          accepted: true,
+          keys: args.keys,
+          configurationScope: "project",
+          requiresRedeploy: true,
+        };
+      }),
   );
 }

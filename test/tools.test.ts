@@ -2,9 +2,10 @@ import JSZip from "jszip";
 import { describe, expect, it, vi } from "vitest";
 
 import { handleRequest } from "../src/server.js";
-import { ENV, ZONES_PAYLOAD, callTool, mockFetch, ok, zonesOf } from "./helpers.js";
+import { checkUploadPlan, cosPutUrlSigner } from "../src/upload.js";
+import { ENV, ZONES_PAYLOAD, callTool, mockFetch, ok } from "./helpers.js";
 
-type ToolBody = { result: { isError?: boolean; content: { text: string }[] } };
+type ToolBody = { result: { isError?: boolean; content: { text: string }[]; structuredContent?: Record<string, unknown> } };
 
 async function invoke(name: string, args: Record<string, unknown>, api: Record<string, unknown> = {}) {
   const mock = mockFetch({ probe: ZONES_PAYLOAD, api });
@@ -14,70 +15,79 @@ async function invoke(name: string, args: Record<string, unknown>, api: Record<s
   return { res, body, apiCalls };
 }
 
+const envelope = (body: ToolBody) => JSON.parse(body.result.content[0]!.text) as Record<string, any>;
+
 describe("工具参数映射", () => {
   it("token 原样带给 /v1", async () => {
-    const { apiCalls } = await invoke("list_projects", {});
+    const { apiCalls } = await invoke("list_projects", { workspaceId: "zone-a" });
     expect(apiCalls.at(-1)!.init.headers).toMatchObject({ Authorization: "Bearer mkat_good" });
   });
 
   it("list_workspaces 复用验票结果，不再调 /v1", async () => {
     const { body, apiCalls } = await invoke("list_workspaces", {});
     expect(apiCalls.map((c) => c.body.Action)).toEqual(["DescribePagesAuthorizedZones"]);
-    expect(JSON.parse(body.result.content[0]!.text)).toEqual({ Zones: zonesOf(ZONES_PAYLOAD) });
+    expect(envelope(body).data).toEqual({
+      items: [{ workspaceId: "zone-a", name: "A" }],
+      nextCursor: null,
+      hasMore: false,
+    });
+    expect(body.result.structuredContent).toMatchObject({ ok: true, warnings: [] });
+    expect(body.result.structuredContent!.requestId).toMatch(/^req_/);
   });
 
-  it("workspace_id 映射到 ZoneId，不填时不传", async () => {
-    const withZone = await invoke("list_projects", { workspace_id: "zone-a", limit: 5 });
-    expect(withZone.apiCalls.at(-1)!.body).toEqual({
+  it("workspaceId 映射到 ZoneId", async () => {
+    const { apiCalls } = await invoke("list_projects", { workspaceId: "zone-a", limit: 5 });
+    expect(apiCalls.at(-1)!.body).toEqual({
       Action: "DescribePagesProjects",
       ZoneId: "zone-a",
       Offset: 0,
       Limit: 5,
     });
-    const without = await invoke("list_projects", {});
-    expect(without.apiCalls.at(-1)!.body).not.toHaveProperty("ZoneId");
   });
 
   it.each([
     ["create_project", { name: "site", area: "global" }, { Action: "CreatePagesProject", Name: "site", Provider: "Upload", Channel: "Custom", Source: "mcp", Area: "global" }],
-    ["list_deployments", { project_id: "p1" }, { Action: "DescribePagesDeployments", ProjectId: "p1", Offset: 0, Limit: 20, OrderBy: "CreatedOn", OrderType: "Desc" }],
-    ["get_deployment_log", { project_id: "p1", deployment_id: "d1" }, { Action: "DescribePagesDeploymentLog", ProjectId: "p1", DeploymentId: "d1" }],
-    ["rollback_deployment", { project_id: "p1", deployment_id: "d1" }, { Action: "RevertPagesDeployment", ProjectId: "p1", DeploymentId: "d1" }],
-    ["get_env_vars", { project_id: "p1" }, { Action: "DescribePagesProjectEnvs", ProjectId: "p1" }],
-    ["set_env_vars", { project_id: "p1", env_vars: [{ key: "A", value: "1" }] }, { Action: "ModifyPagesProjectEnvs", ProjectId: "p1", EnvVars: [{ Key: "A", Value: "1" }] }],
-    ["delete_env_vars", { project_id: "p1", keys: ["A"] }, { Action: "DeletePagesProjectEnvs", ProjectId: "p1", EnvVars: [{ Key: "A", Value: "_" }] }],
+    ["list_deployments", { projectId: "p1" }, { Action: "DescribePagesDeployments", ProjectId: "p1", Offset: 0, Limit: 20, OrderBy: "CreatedOn", OrderType: "Desc" }],
+    ["get_deployment_log", { projectId: "p1", deploymentId: "d1" }, { Action: "DescribePagesDeploymentLog", ProjectId: "p1", DeploymentId: "d1" }],
+    ["rollback_deployment", { projectId: "p1", targetDeploymentId: "d1" }, { Action: "RevertPagesDeployment", ProjectId: "p1", DeploymentId: "d1" }],
+    ["list_env_vars", { projectId: "p1" }, { Action: "DescribePagesProjectEnvs", ProjectId: "p1" }],
+    ["set_env_vars", { projectId: "p1", items: [{ key: "A", value: "1" }] }, { Action: "ModifyPagesProjectEnvs", ProjectId: "p1", EnvVars: [{ Key: "A", Value: "1" }] }],
+    ["delete_env_vars", { projectId: "p1", keys: ["A"] }, { Action: "DeletePagesProjectEnvs", ProjectId: "p1", EnvVars: [{ Key: "A", Value: "_" }] }],
   ])("%s", async (name, args, expected) => {
-    const { apiCalls, body } = await invoke(name, { workspace_id: "zone-a", ...args });
+    const { apiCalls, body } = await invoke(name, { workspaceId: "zone-a", ...args });
     expect(body.result.isError).toBeFalsy();
     const business = apiCalls.filter((c) => c.body.Action !== "DescribePagesAuthorizedZones");
     expect(business[0]!.body).toEqual({ ZoneId: "zone-a", ...expected });
+    expect(envelope(body).ok).toBe(true);
   });
 
   it("平台业务错误作为工具错误返回，HTTP 仍是 200", async () => {
     const { res, body } = await invoke(
       "list_projects",
-      { workspace_id: "zone-c" },
+      { workspaceId: "zone-c" },
       { DescribePagesProjects: { Code: 0, Data: { Response: { RequestId: "r9", Error: { Code: "InvalidParameter", Message: "no permission" } } } } },
     );
     expect(res.status).toBe(200);
     expect(body.result.isError).toBe(true);
     expect(body.result.content[0]!.text).toContain("no permission");
     expect(body.result.content[0]!.text).toContain("r9");
+    expect(body.result.structuredContent).toMatchObject({ ok: false, error: { code: "INVALID_ARGUMENT", retryable: false, nextAction: "fix_arguments" } });
   });
 
   it("业务 Action 的网关非 token 错误（如 107）作为工具错误返回", async () => {
     const { res, body } = await invoke(
       "list_projects",
-      {},
+      { workspaceId: "zone-a" },
       { DescribePagesProjects: { Code: 107, Message: "Action not allowed" } },
     );
     expect(res.status).toBe(200);
     expect(body.result.isError).toBe(true);
     expect(body.result.content[0]!.text).toContain("Action not allowed");
+    expect(body.result.structuredContent).toMatchObject({ ok: false, error: { code: "INSUFFICIENT_SCOPE", nextAction: "reauthorize" } });
   });
 
   it("参数缺失时不调业务 Action", async () => {
-    const { apiCalls, body } = await invoke("get_deployment_log", { project_id: "p1" });
+    const { apiCalls, body } = await invoke("get_deployment_log", { workspaceId: "zone-a", projectId: "p1" });
     expect(apiCalls.filter((c) => c.body.Action !== "DescribePagesAuthorizedZones")).toHaveLength(0);
     expect(body.result.isError).toBe(true);
   });
@@ -91,7 +101,7 @@ describe("deploy", () => {
     Credentials: { TmpSecretId: "id", TmpSecretKey: "key", Token: "sts" },
   });
 
-  it("打 zip、上传到 TargetPath/artifact.zip、再创建部署", async () => {
+  it("target/source 按规划映射，打 zip、上传、再创建部署", async () => {
     const upload = vi.fn(async () => {});
     const mock = mockFetch({
       probe: ZONES_PAYLOAD,
@@ -99,19 +109,29 @@ describe("deploy", () => {
     });
     const res = await handleRequest(
       callTool("deploy", {
-        workspace_id: "zone-a",
-        project_id: "p1",
-        files: [
-          { path: "index.html", content: "<h1>hi</h1>" },
-          { path: "img/a.bin", content: Buffer.from([1, 2, 3]).toString("base64"), encoding: "base64" },
-        ],
+        workspaceId: "zone-a",
+        projectId: "p1",
+        target: "production",
+        source: {
+          type: "inline",
+          files: [
+            { path: "index.html", content: "<h1>hi</h1>" },
+            { path: "img/a.bin", content: Buffer.from([1, 2, 3]).toString("base64"), encoding: "base64" },
+          ],
+        },
       }),
       ENV,
       { fetch: mock.fetch, upload },
     );
     const body = (await res.json()) as ToolBody;
     expect(body.result.isError).toBeFalsy();
-    expect(JSON.parse(body.result.content[0]!.text)).toEqual({ DeploymentId: "d9", ProjectId: "p1", Env: "Production" });
+    expect(envelope(body).data).toEqual({
+      workspaceId: "zone-a",
+      projectId: "p1",
+      deploymentId: "d9",
+      target: "production",
+      accepted: true,
+    });
 
     const apiBodies = mock.calls
       .filter((c) => c.body.Action !== "DescribePagesAuthorizedZones")
@@ -137,11 +157,15 @@ describe("deploy", () => {
     expect([...(await zip.file("img/a.bin")!.async("uint8array"))]).toEqual([1, 2, 3]);
   });
 
-  it("拒绝越界路径，不申请上传凭据", async () => {
+  it("target 缺失时不申请上传凭据", async () => {
     const upload = vi.fn(async () => {});
     const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { DescribePagesCosTempToken: credentials } });
     const res = await handleRequest(
-      callTool("deploy", { project_id: "p1", files: [{ path: "../etc/passwd", content: "x" }] }),
+      callTool("deploy", {
+        workspaceId: "zone-a",
+        projectId: "p1",
+        source: { type: "inline", files: [{ path: "index.html", content: "x" }] },
+      }),
       ENV,
       { fetch: mock.fetch, upload },
     );
@@ -149,5 +173,128 @@ describe("deploy", () => {
     expect(body.result.isError).toBe(true);
     expect(mock.calls.filter((c) => c.body.Action !== "DescribePagesAuthorizedZones")).toHaveLength(0);
     expect(upload).not.toHaveBeenCalled();
+  });
+
+  it("拒绝越界路径，不申请上传凭据", async () => {
+    const upload = vi.fn(async () => {});
+    const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { DescribePagesCosTempToken: credentials } });
+    const res = await handleRequest(
+      callTool("deploy", {
+        workspaceId: "zone-a",
+        projectId: "p1",
+        target: "preview",
+        source: { type: "inline", files: [{ path: "../etc/passwd", content: "x" }] },
+      }),
+      ENV,
+      { fetch: mock.fetch, upload },
+    );
+    const body = (await res.json()) as ToolBody;
+    expect(body.result.isError).toBe(true);
+    expect(mock.calls.filter((c) => c.body.Action !== "DescribePagesAuthorizedZones")).toHaveLength(0);
+    expect(upload).not.toHaveBeenCalled();
+  });
+});
+
+describe("COS 直传", () => {
+  const tempToken = ok({
+    Bucket: "bucket-1250000000",
+    Region: "ap-guangzhou",
+    TargetPath: "/1250000000/demo/1796700000000/",
+    Credentials: { TmpSecretId: "id", TmpSecretKey: "key", Token: "sts" },
+  });
+  const files = [{ path: "index.html", sizeBytes: 12 }, { path: "img/a.png", sizeBytes: 2048 }];
+
+  it("签名地址只能 PUT 一个对象，并带上限时令牌", () => {
+    const url = new URL(
+      cosPutUrlSigner({ bucket: "bucket-1250000000", region: "ap-guangzhou", key: "1250000000/demo/1/mcp-upload/artifact.zip", secretId: "id", secretKey: "key", token: "sts token" }),
+    );
+    expect(`${url.host}${url.pathname}`).toBe("bucket-1250000000.cos.ap-guangzhou.myqcloud.com/1250000000/demo/1/mcp-upload/artifact.zip");
+    expect(url.searchParams.get("x-cos-security-token")).toBe("sts token");
+    expect(url.searchParams.get("q-url-param-list")).toContain("x-cos-security-token");
+    expect(url.searchParams.get("q-signature")).toMatch(/^[0-9a-f]{40}$/);
+    expect(url.toString()).not.toContain("key&");
+  });
+
+  it("清单校验规范化路径，拒绝重复、越界和超限", () => {
+    expect(checkUploadPlan(files)).toEqual({ files, totalBytes: 2060 });
+    expect(() => checkUploadPlan([{ path: "a", sizeBytes: 1 }, { path: "a", sizeBytes: 1 }])).toThrow("文件重复");
+    expect(() => checkUploadPlan([{ path: "../etc/passwd", sizeBytes: 1 }])).toThrow("非法文件路径");
+    expect(() => checkUploadPlan([{ path: "a.bin", sizeBytes: 33 * 1024 * 1024 }])).toThrow("单文件上限");
+  });
+
+  it("prepare_upload 申请上传地址，不返回临时密钥", async () => {
+    const signer = vi.fn(() => "https://cos.example.com/put?sig=x");
+    const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { DescribePagesCosTempToken: tempToken } });
+    const res = await handleRequest(callTool("prepare_upload", { workspaceId: "zone-a", projectId: "p1", files }), ENV, { fetch: mock.fetch, signer });
+    const body = (await res.json()) as ToolBody;
+    expect(body.result.isError).toBeFalsy();
+    const data = envelope(body).data;
+    expect(data).toMatchObject({
+      workspaceId: "zone-a",
+      projectId: "p1",
+      uploadId: "1250000000/demo/1796700000000",
+      objectKey: "1250000000/demo/1796700000000/mcp-upload/artifact.zip",
+      upload: { method: "PUT", url: "https://cos.example.com/put?sig=x" },
+      totalBytes: 2060,
+    });
+    expect(JSON.stringify(data)).not.toMatch(/TmpSecretKey|"key"|"sts"/);
+    expect(signer).toHaveBeenCalledWith(expect.objectContaining({ bucket: "bucket-1250000000", region: "ap-guangzhou", token: "sts" }));
+    expect(mock.calls.at(-1)!.body).toEqual({ Action: "DescribePagesCosTempToken", ZoneId: "zone-a", ProjectId: "p1" });
+  });
+
+  it("prepare_upload 拒绝越界路径和超限文件，不申请凭据", async () => {
+    for (const bad of [[{ path: "../etc/passwd", sizeBytes: 1 }], [{ path: "a.bin", sizeBytes: 33 * 1024 * 1024 }], []]) {
+      const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { DescribePagesCosTempToken: tempToken } });
+      const res = await handleRequest(callTool("prepare_upload", { workspaceId: "zone-a", projectId: "p1", files: bad }), ENV, { fetch: mock.fetch });
+      const body = (await res.json()) as ToolBody;
+      expect(body.result.isError || Boolean((body.result as { isError?: boolean; content?: unknown[] }).content === undefined)).toBe(true);
+      expect(mock.calls.filter((c) => c.body.Action !== "DescribePagesAuthorizedZones")).toHaveLength(0);
+    }
+  });
+
+  it("complete_upload 确认对象后创建部署", async () => {
+    const head = vi.fn(async () => ({ sizeBytes: 4096 }));
+    const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { DescribePagesCosTempToken: tempToken, CreatePagesDeployment: ok({ DeploymentId: "d-direct" }) } });
+    const res = await handleRequest(
+      callTool("complete_upload", { workspaceId: "zone-a", projectId: "p1", uploadId: "1250000000/demo/1796700000000", target: "preview" }),
+      ENV,
+      { fetch: mock.fetch, head },
+    );
+    const body = (await res.json()) as ToolBody;
+    expect(body.result.isError).toBeFalsy();
+    expect(envelope(body).data).toEqual({ workspaceId: "zone-a", projectId: "p1", deploymentId: "d-direct", target: "preview", accepted: true, archiveSizeBytes: 4096 });
+    expect(head).toHaveBeenCalledWith(expect.objectContaining({ key: "1250000000/demo/1796700000000/mcp-upload/artifact.zip" }));
+    expect(mock.calls.at(-1)!.body).toEqual({
+      Action: "CreatePagesDeployment",
+      ZoneId: "zone-a",
+      ProjectId: "p1",
+      Env: "Preview",
+      ViaMeta: "Upload",
+      Provider: "Upload",
+      DistType: "Zip",
+      TempBucketPath: "1250000000/demo/1796700000000/mcp-upload/artifact.zip",
+    });
+  });
+
+  it("complete_upload 找不到对象时提示改用内联方式，不创建部署", async () => {
+    const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { DescribePagesCosTempToken: tempToken, CreatePagesDeployment: ok({ DeploymentId: "x" }) } });
+    const res = await handleRequest(
+      callTool("complete_upload", { workspaceId: "zone-a", projectId: "p1", uploadId: "1250000000/demo/1796700000000", target: "production" }),
+      ENV,
+      { fetch: mock.fetch, head: async () => null },
+    );
+    const body = (await res.json()) as ToolBody;
+    expect(body.result.isError).toBe(true);
+    expect(body.result.content[0]!.text).toContain("deploy 的内联方式");
+    expect(body.result.structuredContent).toMatchObject({ ok: false, error: { code: "UPLOAD_NOT_READY", nextAction: "upload_again" } });
+    expect(mock.calls.filter((c) => c.body.Action === "CreatePagesDeployment")).toHaveLength(0);
+  });
+
+  it("complete_upload 拒绝格式不合法的 uploadId", async () => {
+    const mock = mockFetch({ probe: ZONES_PAYLOAD });
+    const res = await handleRequest(callTool("complete_upload", { workspaceId: "zone-a", projectId: "p1", uploadId: "../other", target: "production" }), ENV, { fetch: mock.fetch });
+    const body = (await res.json()) as ToolBody;
+    expect(body.result.isError).toBe(true);
+    expect(mock.calls.filter((c) => c.body.Action !== "DescribePagesAuthorizedZones")).toHaveLength(0);
   });
 });

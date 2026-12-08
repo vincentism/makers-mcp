@@ -6,10 +6,13 @@ import { loadConfig, type Env } from "./config.js";
 import type { Uploader } from "./deploy.js";
 import { MakersApi, MakersApiUnavailableError, TokenRejectedError } from "./makers-api.js";
 import { registerTools } from "./tools.js";
+import type { ObjectHeader, UploadUrlSigner } from "./upload.js";
 
 export interface Dependencies {
   fetch?: FetchFn;
   upload?: Uploader;
+  signer?: UploadUrlSigner;
+  head?: ObjectHeader;
 }
 
 /** 验票用 Action：能拿到授权空间列表就说明 token 有效，结果同时给 list_workspaces 复用。 */
@@ -104,7 +107,12 @@ async function route(request: Request, env: Env, deps: Dependencies): Promise<Re
   }
 
   const server = new McpServer({ name: "edgeone-makers", version: "0.1.0" });
-  registerTools(server, api, { authorizedZones, ...(deps.upload ? { upload: deps.upload } : {}) });
+  registerTools(server, api, {
+    authorizedZones,
+    ...(deps.upload ? { upload: deps.upload } : {}),
+    ...(deps.signer ? { signer: deps.signer } : {}),
+    ...(deps.head ? { head: deps.head } : {}),
+  });
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     // 整个结果算完再返回，这样工具里遇到 token 被拒时还能把整次响应改成 401。
