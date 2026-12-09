@@ -84,7 +84,6 @@ MCP Inspector 或客户端连接 `MAKERS_PUBLIC_URL` 的完整路径：当前默
 | `get_deployment_log` | `DescribePagesDeploymentLog` |
 | `deploy` | `DescribePagesCosTempToken` + COS 上传 + `CreatePagesDeployment` |
 | `prepare_upload` / `complete_upload` | `DescribePagesCosTempToken`（签名上传地址）/ `DescribePagesCosTempToken` + `CreatePagesDeployment` |
-| `rollback_deployment` | `RevertPagesDeployment` |
 | `list_env_vars` / `set_env_vars` / `delete_env_vars` | `DescribePagesProjectEnvs` / `ModifyPagesProjectEnvs` / `DeletePagesProjectEnvs` |
 
 工具契约对齐 `pages-mcp-fullstack/docs/mcp-tools-reference.html`（v1.1.0-draft）：
@@ -96,6 +95,7 @@ MCP Inspector 或客户端连接 `MAKERS_PUBLIC_URL` 的完整路径：当前默
 - 创建部署（`deploy` 与 `complete_upload`）统一带 `Source`，格式为 `mcp-<宿主>`，与 CLI 的 `skill-workbuddy` 一致。来源按以下顺序确定：模型在可选参数 `platform` 中传入且格式合法的值优先（如 `mcp-workbuddy`）；否则从 MCP 请求头识别宿主（WorkBuddy 为 `User-Agent: WorkBuddy/*` 或 `X-IDE-Type: WorkBuddy`）；都识别不到时记为 `mcp-unknown`。`platform` 不合法时不报错，按请求头识别处理。来源只用于统计，不参与鉴权。
 - `get_deployment_log` 仍只返回构建日志下载地址；规划中的 `get_build_logs` 分页日志正文需要 SDK 读取能力，就绪后再替换。
 - 规划里标为暂缓 / 待平台或 SDK 能力的工具（`get_account`、`create_git_project`、`upload_file`、`get_build_logs`、`get_runtime_logs`、`redeploy`、`promote_deployment`、域名与证书类等）暂不注册，不以新增字段冒充能力。
+- `rollback_deployment`（`RevertPagesDeployment`）暂时下线：平台确认“失败的回滚请求是否会把部署置为 invalid”之前不提供回滚，需要回滚时引导用户到控制台操作。
 
 新增工具时，对应的 Action 要同时在 trtc-cgi 的 OAuth 白名单里放行，并且在 ef-api 上带空间范围注解（`@ZoneMode` 或 `@OAuthAccountLevel`），否则 OAuth token 调不通。
 
@@ -150,7 +150,7 @@ edgeone makers env set   # 配三个 MAKERS_* 变量，改完重新部署
 ## 端到端测试（国际站测试环境）
 
 ```bash
-npm run e2e             # 单空间：建项目、两次部署、日志、回滚、环境变量、越权、refresh 轮换与重放、code 重放
+npm run e2e             # 单空间：建项目、两次部署、日志、环境变量、越权、refresh 轮换与重放、code 重放
 npm run e2e:multizone   # 多空间与重新授权收窄（需要 E2E_ZONE_A 等，见 .env.example）
 ```
 

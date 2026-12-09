@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { handleRequest } from "../src/server.js";
 import { checkUploadPlan, cosPutUrlSigner } from "../src/upload.js";
-import { ENV, ZONES_PAYLOAD, callTool, mockFetch, ok } from "./helpers.js";
+import { ENV, ZONES_PAYLOAD, callTool, mockFetch, mcpRequest, ok } from "./helpers.js";
 
 type ToolBody = { result: { isError?: boolean; content: { text: string }[]; structuredContent?: Record<string, unknown> } };
 
@@ -49,7 +49,6 @@ describe("工具参数映射", () => {
     ["create_project", { name: "site", area: "global" }, { Action: "CreatePagesProject", Name: "site", Provider: "Upload", Channel: "Custom", Source: "mcp", Area: "global" }],
     ["list_deployments", { projectId: "p1" }, { Action: "DescribePagesDeployments", ProjectId: "p1", Offset: 0, Limit: 20, OrderBy: "CreatedOn", OrderType: "Desc" }],
     ["get_deployment_log", { projectId: "p1", deploymentId: "d1" }, { Action: "DescribePagesDeploymentLog", ProjectId: "p1", DeploymentId: "d1" }],
-    ["rollback_deployment", { projectId: "p1", targetDeploymentId: "d1" }, { Action: "RevertPagesDeployment", ProjectId: "p1", DeploymentId: "d1" }],
     ["list_env_vars", { projectId: "p1" }, { Action: "DescribePagesProjectEnvs", ProjectId: "p1" }],
     ["set_env_vars", { projectId: "p1", items: [{ key: "A", value: "1" }] }, { Action: "ModifyPagesProjectEnvs", ProjectId: "p1", EnvVars: [{ Key: "A", Value: "1" }] }],
     ["delete_env_vars", { projectId: "p1", keys: ["A"] }, { Action: "DeletePagesProjectEnvs", ProjectId: "p1", EnvVars: [{ Key: "A", Value: "_" }] }],
@@ -72,6 +71,32 @@ describe("工具参数映射", () => {
     expect(body.result.content[0]!.text).toContain("no permission");
     expect(body.result.content[0]!.text).toContain("r9");
     expect(body.result.structuredContent).toMatchObject({ ok: false, error: { code: "INVALID_ARGUMENT", retryable: false, nextAction: "fix_arguments" } });
+  });
+
+  it("回滚能力已下线：不注册 rollback_deployment，也不调用 RevertPagesDeployment", async () => {
+    const mock = mockFetch({ probe: ZONES_PAYLOAD });
+    const res = await handleRequest(mcpRequest("tools/list", {}), ENV, { fetch: mock.fetch });
+    const body = (await res.json()) as { result: { tools: { name: string }[] } };
+    expect(body.result.tools.map((tool) => tool.name)).not.toContain("rollback_deployment");
+    const missing = await handleRequest(callTool("rollback_deployment", { workspaceId: "zone-a", projectId: "p1", targetDeploymentId: "d1" }), ENV, {
+      fetch: mock.fetch,
+    });
+    expect(((await missing.json()) as ToolBody).result.isError).toBe(true);
+    expect(mock.calls.some((c) => c.body.Action === "RevertPagesDeployment")).toBe(false);
+  });
+
+  it("平台 ResourceNotFound 映射为 NOT_FOUND，而不是参数错误", async () => {
+    const { body } = await invoke(
+      "get_deployment_log",
+      { workspaceId: "zone-a", projectId: "p1", deploymentId: "d-missing" },
+      {
+        DescribePagesDeploymentLog: {
+          Code: 0,
+          Data: { Response: { RequestId: "r10", Error: { Code: "ResourceNotFound", Message: "Rollback to this deployment version is not allowed" } } },
+        },
+      },
+    );
+    expect(body.result.structuredContent).toMatchObject({ ok: false, error: { code: "NOT_FOUND", retryable: false, nextAction: "check_resource" } });
   });
 
   it("业务 Action 的网关非 token 错误（如 107）作为工具错误返回", async () => {

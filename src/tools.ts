@@ -88,6 +88,7 @@ const ok = (data: unknown, warnings: string[] = []): CallToolResult => {
 const ERROR_CODES: Record<string, { code: string; nextAction: string; retryable?: boolean }> = {
   InvalidParameter: { code: "INVALID_ARGUMENT", nextAction: "fix_arguments" },
   NotFound: { code: "NOT_FOUND", nextAction: "check_resource" },
+  ResourceNotFound: { code: "NOT_FOUND", nextAction: "check_resource" },
   LimitExceeded: { code: "QUOTA_EXCEEDED", nextAction: "reduce_payload" },
   QuotaExceeded: { code: "QUOTA_EXCEEDED", nextAction: "reduce_payload" },
   RequestLimitExceeded: { code: "RATE_LIMITED", nextAction: "retry_later", retryable: true },
@@ -385,29 +386,6 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
           : withWarnings(data, [
               "平台临时凭据不允许读取已上传的对象，未能确认文件是否完整。已直接创建部署；如果部署失败，请确认 zip 已完整上传到 prepare_upload 返回的地址。",
             ]);
-      }),
-  );
-
-  server.registerTool(
-    "rollback_deployment",
-    {
-      description: "把项目的线上版本切回指定的历史部署。结果需到控制台核对，不承诺原子切换。",
-      inputSchema: { workspaceId, projectId, targetDeploymentId: deploymentId },
-      annotations: { destructiveHint: true, idempotentHint: false },
-    },
-    (args) =>
-      run(async () => {
-        const response = await api.call("RevertPagesDeployment", {
-          ...zoneParams(args.workspaceId),
-          ProjectId: args.projectId,
-          DeploymentId: args.targetDeploymentId,
-        });
-        return present({
-          workspaceId: args.workspaceId,
-          projectId: args.projectId,
-          deploymentId: str(response.DeploymentId),
-          accepted: true,
-        });
       }),
   );
 

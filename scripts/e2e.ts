@@ -4,7 +4,7 @@
  * 用法：npm run e2e
  *   1. 脚本发起 authorize，打印同意页地址；在已登录 test.edgeone.ai 的浏览器里打开 → 只勾一个空间 → 允许
  *   2. 浏览器回跳本机，脚本用 code + PKCE 换 token
- *   3. 用 access token 调 MCP：建项目、两次部署、查部署与日志、回滚、环境变量、越权
+ *   3. 用 access token 调 MCP：建项目、两次部署、查部署与日志、环境变量、越权
  *   4. refresh 轮换；30 秒内并发刷新放行；超过宽限期的旧 refresh 重放撤销这次登录（session）；code 重放被拒
  *
  * 环境变量见 scripts/e2e-lib.ts（都有测试环境默认值）。多空间见 scripts/e2e-multizone.ts。
@@ -34,7 +34,7 @@ check("list_workspaces 只返回授权的一个空间", zones.length === 1, zone
 const workspaceId = zones[0] ?? "";
 check("指定 workspaceId 能列项目", !(await callTool(access, "list_projects", { workspaceId })).isError);
 
-// ---- 业务工具：建项目 → 两次部署 → 查部署与日志 → 回滚 → 环境变量
+// ---- 业务工具：建项目 → 两次部署 → 查部署与日志 → 环境变量
 const created = await callTool(access, "create_project", { workspaceId, name: `e2e-oauth-${Date.now().toString(36)}` });
 const projectId = (created.data as { projectId?: string })?.projectId;
 check("create_project", Boolean(projectId), created.data);
@@ -50,8 +50,6 @@ if (projectId) {
   if (firstId) {
     const log = await callTool(access, "get_deployment_log", { workspaceId, projectId, deploymentId: firstId });
     check("get_deployment_log #1", !log.isError, log.isError ? log.data : undefined);
-    const rb = await callTool(access, "rollback_deployment", { workspaceId, projectId, targetDeploymentId: firstId });
-    check("rollback_deployment → #1", !rb.isError, rb.data);
   }
   const items = [{ key: "E2E_KEY", value: "v1" }];
   check("set_env_vars", !(await callTool(access, "set_env_vars", { workspaceId, projectId, items })).isError);

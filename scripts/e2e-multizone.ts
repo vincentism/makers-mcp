@@ -7,7 +7,6 @@
  *
  * 必填环境变量（都是你自己测试账号里的资源，见 .env.example）：
  *   E2E_ZONE_A                                     空间 A
- *   E2E_ROLLBACK_PROJECT / E2E_ROLLBACK_DEPLOYMENT A 里已有的项目和它的一次历史部署，用来补测回滚
  */
 import { authorizeInBrowser, callTool, check, exchange, finish, show } from "./e2e-lib.js";
 
@@ -17,8 +16,6 @@ const required = (name: string): string => {
   return value;
 };
 const ZONE_A = required("E2E_ZONE_A");
-const ROLLBACK_PROJECT = required("E2E_ROLLBACK_PROJECT");
-const ROLLBACK_DEPLOYMENT = required("E2E_ROLLBACK_DEPLOYMENT");
 
 const errorText = (r: { data: unknown }) => JSON.stringify(r.data);
 
@@ -60,13 +57,6 @@ if (projectB) {
   const right = await callTool(access, "list_deployments", { workspaceId: zoneB, projectId: projectB });
   check("用 B 的 ZoneId 访问 B 的项目 → 允许", !right.isError, right.isError ? right.data : undefined);
 }
-
-const rollback = await callTool(access, "rollback_deployment", {
-  workspaceId: ZONE_A,
-  projectId: ROLLBACK_PROJECT,
-  targetDeploymentId: ROLLBACK_DEPLOYMENT,
-});
-check("补测：回滚到上一轮的第一次部署", !rollback.isError, rollback.data);
 
 // ---- 第二次授权：只勾 A，同一客户端的授权被整体替换
 const second = await exchange(await authorizeInBrowser(`第 2 次：只勾 ${ZONE_A}`));
