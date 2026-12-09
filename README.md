@@ -84,7 +84,7 @@ MCP Inspector 或客户端连接 `MAKERS_PUBLIC_URL` 的完整路径：当前默
 | `get_deployment_log` | `DescribePagesDeploymentLog` |
 | `deploy` | `DescribePagesCosTempToken` + COS 上传 + `CreatePagesDeployment` |
 | `prepare_upload` / `complete_upload` | `DescribePagesCosTempToken`（签名上传地址）/ `DescribePagesCosTempToken` + `CreatePagesDeployment` |
-| `rollback_deployment` | `RevertPagesDeployment` |
+| `rollback_deployment` | `DescribePagesDeployments`（核对目标）+ `RevertPagesDeployment`；只允许回滚到生产环境中部署成功的版本 |
 | `list_env_vars` / `set_env_vars` / `delete_env_vars` | `DescribePagesProjectEnvs` / `ModifyPagesProjectEnvs` / `DeletePagesProjectEnvs` |
 
 工具契约对齐 `pages-mcp-fullstack/docs/mcp-tools-reference.html`（v1.1.0-draft）：

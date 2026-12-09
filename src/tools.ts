@@ -154,6 +154,8 @@ const DEPLOYMENT_STATUS: Record<string, string> = {
   Invalid: "invalid",
 };
 const terminalStatuses = new Set(["ready", "failed", "canceled", "invalid"]);
+/** 回滚前核对目标部署时最多查看的部署条数。 */
+const ROLLBACK_LOOKUP_LIMIT = 100;
 
 export interface ToolOptions {
   /** 验票时已经拿到的授权空间列表，list_workspaces 直接复用，避免同一请求里重复查询。 */
@@ -392,12 +394,33 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
   server.registerTool(
     "rollback_deployment",
     {
-      description: "把项目的线上版本切回指定的历史部署。结果需到控制台核对，不承诺原子切换。",
+      description: "把项目的线上版本切回指定的历史部署。只能回滚到生产环境中部署成功的版本；预览环境的部署不能作为回滚目标。结果需到控制台核对，不承诺原子切换。",
       inputSchema: { workspaceId, projectId, targetDeploymentId: deploymentId },
       annotations: { destructiveHint: true, idempotentHint: false },
     },
     (args) =>
       run(async () => {
+        // 平台只接受生产环境的成功部署作为回滚目标。先核对，不合规时不向平台发起回滚请求。
+        const list = await api.call("DescribePagesDeployments", {
+          ...zoneParams(args.workspaceId),
+          ProjectId: args.projectId,
+          Offset: 0,
+          Limit: ROLLBACK_LOOKUP_LIMIT,
+          OrderBy: "CreatedOn",
+          OrderType: "Desc",
+        });
+        const target = firstRecords(list, ["Deployments", "DeploymentSet"]).find(
+          (d) => String(d.DeploymentId ?? "") === args.targetDeploymentId,
+        );
+        if (!target) {
+          throw new MakersApiError(
+            `未找到目标部署，或它不在最近的 ${ROLLBACK_LOOKUP_LIMIT} 条部署记录里。请先用 list_deployments 确认部署 ID。`,
+            "NotFound",
+          );
+        }
+        if (str(target.Env) !== "Production" || str(target.Status) !== "Success") {
+          throw new MakersApiError("只能回滚到生产环境中部署成功的版本；预览环境的部署不能作为回滚目标。", "InvalidState");
+        }
         const response = await api.call("RevertPagesDeployment", {
           ...zoneParams(args.workspaceId),
           ProjectId: args.projectId,

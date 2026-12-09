@@ -49,7 +49,6 @@ describe("工具参数映射", () => {
     ["create_project", { name: "site", area: "global" }, { Action: "CreatePagesProject", Name: "site", Provider: "Upload", Channel: "Custom", Source: "mcp", Area: "global" }],
     ["list_deployments", { projectId: "p1" }, { Action: "DescribePagesDeployments", ProjectId: "p1", Offset: 0, Limit: 20, OrderBy: "CreatedOn", OrderType: "Desc" }],
     ["get_deployment_log", { projectId: "p1", deploymentId: "d1" }, { Action: "DescribePagesDeploymentLog", ProjectId: "p1", DeploymentId: "d1" }],
-    ["rollback_deployment", { projectId: "p1", targetDeploymentId: "d1" }, { Action: "RevertPagesDeployment", ProjectId: "p1", DeploymentId: "d1" }],
     ["list_env_vars", { projectId: "p1" }, { Action: "DescribePagesProjectEnvs", ProjectId: "p1" }],
     ["set_env_vars", { projectId: "p1", items: [{ key: "A", value: "1" }] }, { Action: "ModifyPagesProjectEnvs", ProjectId: "p1", EnvVars: [{ Key: "A", Value: "1" }] }],
     ["delete_env_vars", { projectId: "p1", keys: ["A"] }, { Action: "DeletePagesProjectEnvs", ProjectId: "p1", EnvVars: [{ Key: "A", Value: "_" }] }],
@@ -72,6 +71,46 @@ describe("工具参数映射", () => {
     expect(body.result.content[0]!.text).toContain("no permission");
     expect(body.result.content[0]!.text).toContain("r9");
     expect(body.result.structuredContent).toMatchObject({ ok: false, error: { code: "INVALID_ARGUMENT", retryable: false, nextAction: "fix_arguments" } });
+  });
+
+  describe("rollback_deployment", () => {
+    const deployments = (items: Record<string, unknown>[]) => ok({ Deployments: items });
+    const rollback = async (items: Record<string, unknown>[]) => {
+      const { body, apiCalls } = await invoke(
+        "rollback_deployment",
+        { workspaceId: "zone-a", projectId: "p1", targetDeploymentId: "d1" },
+        { DescribePagesDeployments: deployments(items), RevertPagesDeployment: ok({ DeploymentId: "d1" }) },
+      );
+      return { body, actions: apiCalls.filter((c) => c.body.Action !== "DescribePagesAuthorizedZones").map((c) => String(c.body.Action)) };
+    };
+
+    it("生产环境的成功部署可以回滚：先核对目标，再调用平台回滚", async () => {
+      const { body, actions } = await rollback([{ DeploymentId: "d1", Env: "Production", Status: "Success" }]);
+      expect(body.result.isError).toBeFalsy();
+      expect(envelope(body).data).toEqual({ workspaceId: "zone-a", projectId: "p1", deploymentId: "d1", accepted: true });
+      expect(actions).toEqual(["DescribePagesDeployments", "RevertPagesDeployment"]);
+    });
+
+    it("预览环境的部署不能作为回滚目标，不调用平台回滚", async () => {
+      const { body, actions } = await rollback([{ DeploymentId: "d1", Env: "Preview", Status: "Success" }]);
+      expect(body.result.isError).toBe(true);
+      expect(body.result.structuredContent).toMatchObject({ ok: false, error: { code: "INVALID_STATE" } });
+      expect(body.result.content[0]!.text).toContain("预览环境的部署不能作为回滚目标");
+      expect(actions).toEqual(["DescribePagesDeployments"]);
+    });
+
+    it("生产环境中未部署成功的版本也不能回滚", async () => {
+      const { body, actions } = await rollback([{ DeploymentId: "d1", Env: "Production", Status: "Failed" }]);
+      expect(body.result.isError).toBe(true);
+      expect(actions).toEqual(["DescribePagesDeployments"]);
+    });
+
+    it("找不到目标部署时不调用平台回滚", async () => {
+      const { body, actions } = await rollback([{ DeploymentId: "d2", Env: "Production", Status: "Success" }]);
+      expect(body.result.isError).toBe(true);
+      expect(body.result.structuredContent).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+      expect(actions).toEqual(["DescribePagesDeployments"]);
+    });
   });
 
   it("平台 ResourceNotFound 映射为 NOT_FOUND，而不是参数错误", async () => {
