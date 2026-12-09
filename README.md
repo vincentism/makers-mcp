@@ -93,6 +93,7 @@ MCP Inspector 或客户端连接 `MAKERS_PUBLIC_URL` 的完整路径：当前默
 - 响应统一 envelope：成功 `{ok: true, requestId, data, warnings}`，失败 `{ok: false, requestId, error: {code, message, retryable, nextAction, details}}`（`isError: true`），同时写入 `structuredContent`。`data` 按规划的 camelCase 输出字段映射；平台只有 `Offset/Limit`，因此不伪造不透明 `cursor`，返回 `nextCursor: null`。
 - `deploy` 用必填小写 `target`（`preview` / `production`，不沿用 SDK 默认 Production）和有类型的 `source`；目前只实现 `source.type = "inline"`，`git` 来源等待 Git 协议就绪。
 - COS 直传由独立的 `prepare_upload` / `complete_upload` 提供，边界见下面的「上传方式」。
+- 创建部署（`deploy` 与 `complete_upload`）统一带 `Source`，格式为 `mcp-<宿主>`，与 CLI 的 `skill-workbuddy` 一致。来源按以下顺序确定：模型在可选参数 `platform` 中传入且格式合法的值优先（如 `mcp-workbuddy`）；否则从 MCP 请求头识别宿主（WorkBuddy 为 `User-Agent: WorkBuddy/*` 或 `X-IDE-Type: WorkBuddy`）；都识别不到时记为 `mcp-unknown`。`platform` 不合法时不报错，按请求头识别处理。来源只用于统计，不参与鉴权。
 - `get_deployment_log` 仍只返回构建日志下载地址；规划中的 `get_build_logs` 分页日志正文需要 SDK 读取能力，就绪后再替换。
 - 规划里标为暂缓 / 待平台或 SDK 能力的工具（`get_account`、`create_git_project`、`upload_file`、`get_build_logs`、`get_runtime_logs`、`redeploy`、`promote_deployment`、域名与证书类等）暂不注册，不以新增字段冒充能力。
 

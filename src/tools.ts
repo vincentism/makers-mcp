@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { deployFiles, type Uploader } from "./deploy.js";
 import { MakersApiError, MakersApiUnavailableError, TokenRejectedError, type MakersApi } from "./makers-api.js";
+import { isProvidedSource } from "./source.js";
 import {
   completeDirectUpload,
   DIRECT_PROJECT_LIMIT_BYTES,
@@ -54,6 +55,12 @@ const inlineSource = z.object({
 });
 
 const envVars = z.array(z.object({ key: z.string().min(1), value: z.string() })).min(1);
+
+const platform = z
+  .string()
+  .max(64)
+  .optional()
+  .describe("发起本次部署的 AI 客户端（宿主），格式为 mcp-<宿主>，例如 WorkBuddy 传 mcp-workbuddy；不确定宿主时不要传。仅用于统计。");
 
 const requestId = () => `req_${randomBytes(8).toString("hex")}`;
 const str = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
@@ -115,6 +122,11 @@ const fail = (error: unknown): CallToolResult => {
 
 /** workspaceId → body.ZoneId；不填时不传，由平台按授权空间补齐或报错。 */
 export const zoneParams = (zone?: string): Json => (zone ? { ZoneId: zone } : {});
+
+/** 模型显式传入且格式合法的来源优先于请求头识别；未传或不合法时沿用请求头识别的结果。 */
+const applyPlatform = (api: MakersApi, provided?: string) => {
+  if (isProvidedSource(provided)) api.deploymentSource = provided;
+};
 
 const run = async (fn: () => unknown | Promise<unknown>): Promise<CallToolResult> => {
   try {
@@ -275,11 +287,12 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
     "deploy",
     {
       description: "把内联文件直接部署到项目（仅限直传项目）。二进制文件用 base64；整个请求不能超过约 6 MB。",
-      inputSchema: { workspaceId, projectId, target, source: inlineSource },
+      inputSchema: { workspaceId, projectId, target, source: inlineSource, platform },
       annotations: { idempotentHint: false },
     },
     (args) =>
       run(async () => {
+        applyPlatform(api, args.platform);
         const deployment = await deployFiles(
           api,
           {
@@ -347,11 +360,12 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
     {
       description:
         "COS 直传第三步：确认 zip 已上传到 prepare_upload 返回的地址，并创建部署。找不到上传对象时会返回 UPLOAD_NOT_READY，此时请改用 deploy 的内联方式。",
-      inputSchema: { workspaceId, projectId, uploadId: z.string().min(1).max(512).describe("prepare_upload 返回的 uploadId"), target },
+      inputSchema: { workspaceId, projectId, uploadId: z.string().min(1).max(512).describe("prepare_upload 返回的 uploadId"), target, platform },
       annotations: { idempotentHint: false },
     },
     (args) =>
       run(async () => {
+        applyPlatform(api, args.platform);
         const completed = await completeDirectUpload(
           api,
           { zoneId: args.workspaceId, projectId: args.projectId, uploadId: args.uploadId, env: args.target === "preview" ? "Preview" : "Production" },

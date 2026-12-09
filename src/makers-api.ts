@@ -1,3 +1,5 @@
+import { DEPLOYMENT_SOURCE_UNKNOWN } from "./source.js";
+
 export type FetchFn = typeof fetch;
 
 /** 网关 `/v1` 拒绝 token：105 无效、106 过期、108 缺失。客户端应据此重新授权或刷新。 */
@@ -33,6 +35,8 @@ export class MakersApi {
   tokenRejected = false;
   /** 本次请求里是否遇到过平台不可用（用于把整次 MCP 响应改成 503）。 */
   unavailable = false;
+  /** 创建部署时带给平台的来源标签（`mcp-<宿主>` 或 `mcp-unknown`），由入口按请求头解析。 */
+  deploymentSource: string = DEPLOYMENT_SOURCE_UNKNOWN;
 
   constructor(
     private readonly apiBase: string,
@@ -51,7 +55,9 @@ export class MakersApi {
           "Content-Type": "application/json",
           "User-Agent": "makers-mcp/0.1.0",
         },
-        body: JSON.stringify({ ...params, Action: action }),
+        body: JSON.stringify(
+          action === "CreatePagesDeployment" ? { ...params, Action: action, Source: this.deploymentSource } : { ...params, Action: action },
+        ),
         signal: AbortSignal.timeout(60_000),
       });
     } catch (error) {

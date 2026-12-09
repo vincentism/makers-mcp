@@ -147,6 +147,7 @@ describe("deploy", () => {
         Provider: "Upload",
         DistType: "Zip",
         TempBucketPath: "upload/abc/artifact.zip",
+        Source: "mcp-unknown",
       },
     ]);
     expect(upload).toHaveBeenCalledOnce();
@@ -274,6 +275,82 @@ describe("COS 直传", () => {
       Provider: "Upload",
       DistType: "Zip",
       TempBucketPath: "1250000000/demo/1796700000000/mcp-upload/artifact.zip",
+      Source: "mcp-unknown",
+    });
+  });
+
+  describe("部署来源", () => {
+    const sourceCredentials = ok({
+      Bucket: "bucket-1250000000",
+      Region: "ap-guangzhou",
+      TargetPath: "/upload/abc/",
+      Credentials: { TmpSecretId: "id", TmpSecretKey: "key", Token: "sts" },
+    });
+    const withHeaders = (request: Request, headers: Record<string, string>) =>
+      new Request(request, { headers: { ...Object.fromEntries(request.headers), ...headers } });
+    const inline = {
+      workspaceId: "zone-a",
+      projectId: "p1",
+      target: "preview",
+      source: { type: "inline", files: [{ path: "index.html", content: "<h1>hi</h1>" }] },
+    };
+
+    it("deploy 按请求头识别 WorkBuddy，Source 为 mcp-workbuddy", async () => {
+      const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { DescribePagesCosTempToken: sourceCredentials, CreatePagesDeployment: ok({ DeploymentId: "d1" }) } });
+      const res = await handleRequest(withHeaders(callTool("deploy", inline), { "user-agent": "WorkBuddy/1.2.3 CLI/1.7.8" }), ENV, {
+        fetch: mock.fetch,
+        upload: async () => {},
+      });
+      expect(((await res.json()) as ToolBody).result.isError).toBeFalsy();
+      expect(mock.calls.find((c) => c.body.Action === "CreatePagesDeployment")!.body.Source).toBe("mcp-workbuddy");
+    });
+
+    it("complete_upload 同样带 Source，宿主也可由 X-IDE-Type 识别", async () => {
+      const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { DescribePagesCosTempToken: sourceCredentials, CreatePagesDeployment: ok({ DeploymentId: "d2" }) } });
+      const res = await handleRequest(
+        withHeaders(callTool("complete_upload", { workspaceId: "zone-a", projectId: "p1", uploadId: "1250000000/demo/1796700000000", target: "preview" }), {
+          "x-ide-type": "WorkBuddy",
+        }),
+        ENV,
+        { fetch: mock.fetch, head: async () => ({ sizeBytes: 10 }) },
+      );
+      expect(((await res.json()) as ToolBody).result.isError).toBeFalsy();
+      expect(mock.calls.find((c) => c.body.Action === "CreatePagesDeployment")!.body.Source).toBe("mcp-workbuddy");
+    });
+
+    it("模型传入的合法 platform 优先于请求头识别", async () => {
+      const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { DescribePagesCosTempToken: sourceCredentials, CreatePagesDeployment: ok({ DeploymentId: "d3" }) } });
+      const res = await handleRequest(withHeaders(callTool("deploy", { ...inline, platform: "mcp-doubao" }), { "user-agent": "WorkBuddy/1.2.3" }), ENV, {
+        fetch: mock.fetch,
+        upload: async () => {},
+      });
+      expect(((await res.json()) as ToolBody).result.isError).toBeFalsy();
+      expect(mock.calls.find((c) => c.body.Action === "CreatePagesDeployment")!.body.Source).toBe("mcp-doubao");
+    });
+
+    it("platform 不合法时回落到请求头识别，部署照常创建", async () => {
+      const cases: [string | undefined, Record<string, string>, string][] = [
+        ["skill-workbuddy", { "user-agent": "WorkBuddy/1.2.3" }, "mcp-workbuddy"],
+        ["MCP-workbuddy", {}, "mcp-unknown"],
+        [undefined, {}, "mcp-unknown"],
+      ];
+      for (const [platform, headers, expected] of cases) {
+        const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { DescribePagesCosTempToken: sourceCredentials, CreatePagesDeployment: ok({ DeploymentId: "d4" }) } });
+        const args = { workspaceId: "zone-a", projectId: "p1", uploadId: "1250000000/demo/1796700000000", target: "preview", platform };
+        const res = await handleRequest(withHeaders(callTool("complete_upload", args), headers), ENV, {
+          fetch: mock.fetch,
+          head: async () => ({ sizeBytes: 10 }),
+        });
+        expect(((await res.json()) as ToolBody).result.isError).toBeFalsy();
+        expect(mock.calls.find((c) => c.body.Action === "CreatePagesDeployment")!.body.Source).toBe(expected);
+      }
+    });
+
+    it("Source 只加在创建部署上，其它 Action 不带", async () => {
+      const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { DescribePagesProjects: ok({ Projects: [] }) } });
+      const res = await handleRequest(withHeaders(callTool("list_projects", { workspaceId: "zone-a" }), { "user-agent": "WorkBuddy/1.2.3" }), ENV, { fetch: mock.fetch });
+      expect(((await res.json()) as ToolBody).result.isError).toBeFalsy();
+      expect(mock.calls.some((c) => "Source" in c.body)).toBe(false);
     });
   });
 

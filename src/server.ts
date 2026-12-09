@@ -6,6 +6,7 @@ import { loadConfig, type Env } from "./config.js";
 import type { Uploader } from "./deploy.js";
 import { MakersApi, MakersApiUnavailableError, TokenRejectedError } from "./makers-api.js";
 import { registerTools } from "./tools.js";
+import { resolveDeploymentSource } from "./source.js";
 import type { ObjectHeader, UploadUrlSigner } from "./upload.js";
 
 export interface Dependencies {
@@ -89,6 +90,7 @@ async function route(request: Request, env: Env, deps: Dependencies): Promise<Re
   }
 
   const api = new MakersApi(config.apiBase, token, fetchFn);
+  api.deploymentSource = resolveDeploymentSource(request.headers);
 
   // 验票：拿 token 调一次 /v1。成功即有效，结果复用给 list_workspaces。
   let authorizedZones: Record<string, unknown>;
