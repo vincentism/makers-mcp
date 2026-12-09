@@ -74,6 +74,20 @@ describe("工具参数映射", () => {
     expect(body.result.structuredContent).toMatchObject({ ok: false, error: { code: "INVALID_ARGUMENT", retryable: false, nextAction: "fix_arguments" } });
   });
 
+  it("平台 ResourceNotFound 映射为 NOT_FOUND，而不是参数错误", async () => {
+    const { body } = await invoke(
+      "get_deployment_log",
+      { workspaceId: "zone-a", projectId: "p1", deploymentId: "d-missing" },
+      {
+        DescribePagesDeploymentLog: {
+          Code: 0,
+          Data: { Response: { RequestId: "r10", Error: { Code: "ResourceNotFound", Message: "Rollback to this deployment version is not allowed" } } },
+        },
+      },
+    );
+    expect(body.result.structuredContent).toMatchObject({ ok: false, error: { code: "NOT_FOUND", retryable: false, nextAction: "check_resource" } });
+  });
+
   it("业务 Action 的网关非 token 错误（如 107）作为工具错误返回", async () => {
     const { res, body } = await invoke(
       "list_projects",

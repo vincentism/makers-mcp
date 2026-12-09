@@ -88,6 +88,7 @@ const ok = (data: unknown, warnings: string[] = []): CallToolResult => {
 const ERROR_CODES: Record<string, { code: string; nextAction: string; retryable?: boolean }> = {
   InvalidParameter: { code: "INVALID_ARGUMENT", nextAction: "fix_arguments" },
   NotFound: { code: "NOT_FOUND", nextAction: "check_resource" },
+  ResourceNotFound: { code: "NOT_FOUND", nextAction: "check_resource" },
   LimitExceeded: { code: "QUOTA_EXCEEDED", nextAction: "reduce_payload" },
   QuotaExceeded: { code: "QUOTA_EXCEEDED", nextAction: "reduce_payload" },
   RequestLimitExceeded: { code: "RATE_LIMITED", nextAction: "retry_later", retryable: true },
