@@ -80,10 +80,10 @@ MCP Inspector 或客户端连接 `MAKERS_PUBLIC_URL` 的完整路径：当前默
 | `list_workspaces` | `DescribePagesAuthorizedZones` |
 | `list_projects` | `DescribePagesProjects` |
 | `create_project` | `CreatePagesProject`（直传项目） |
-| `list_deployments` | `DescribePagesDeployments` |
+| `list_deployments` | `DescribePagesDeployments`；中国站另加 `DescribePagesProjects` + `DescribePagesEncipherToken`（给链接补访问参数） |
 | `get_deployment_log` | `DescribePagesDeploymentLog` |
-| `deploy` | `DescribePagesCosTempToken` + COS 上传 + `CreatePagesDeployment` |
-| `prepare_upload` / `complete_upload` | `DescribePagesCosTempToken`（签名上传地址）/ `DescribePagesCosTempToken` + `CreatePagesDeployment` |
+| `deploy` | `DescribePagesCosTempToken` + COS 上传 + `CreatePagesDeployment` + 解析访问链接 |
+| `prepare_upload` / `complete_upload` | `DescribePagesCosTempToken`（签名上传地址）/ `DescribePagesCosTempToken` + `CreatePagesDeployment` + 解析访问链接 |
 | `rollback_deployment` | `DescribePagesDeployments`（核对目标）+ `RevertPagesDeployment`；只允许回滚到生产环境中部署成功的版本 |
 | `list_env_vars` / `set_env_vars` / `delete_env_vars` | `DescribePagesProjectEnvs` / `ModifyPagesProjectEnvs` / `DeletePagesProjectEnvs` |
 
@@ -95,6 +95,7 @@ MCP Inspector 或客户端连接 `MAKERS_PUBLIC_URL` 的完整路径：当前默
 - COS 直传由独立的 `prepare_upload` / `complete_upload` 提供，边界见下面的「上传方式」。
 - 创建部署（`deploy` 与 `complete_upload`）统一带 `Source`，格式为 `mcp-<宿主>`，与 CLI 的 `skill-workbuddy` 一致。来源按以下顺序确定：模型在可选参数 `platform` 中传入且格式合法的值优先（如 `mcp-workbuddy`）；否则从 MCP 请求头识别宿主（WorkBuddy 为 `User-Agent: WorkBuddy/*` 或 `X-IDE-Type: WorkBuddy`）；都识别不到时记为 `mcp-unknown`。`platform` 不合法时不报错，按请求头识别处理。来源只用于统计，不参与鉴权。
 - `get_deployment_log` 仍只返回构建日志下载地址；规划中的 `get_build_logs` 分页日志正文需要 SDK 读取能力，就绪后再替换。
+- 部署链接：`deploy`、`complete_upload` 返回 `url`，`list_deployments` 返回每条部署的 `previewUrl`。生产环境用项目域名，预览环境用这次部署自己的域名。中国站的默认域名要带 `eo_token` / `eo_time` 才能打开（否则 401），因此通过 `DescribePagesEncipherToken` 申请签名并拼成完整链接；规则与 CLI 一致：国际站接口、海外加速区域的项目、建站模式（`IsTld = 1`）的项目不申请签名。申请失败不影响已经创建的部署，改为返回不带参数的链接并在 `warnings` 里提示。`list_deployments` 只给已就绪的部署补签名，预览环境每次最多补最近 5 条，其余返回不带参数的链接。
 - 规划里标为暂缓 / 待平台或 SDK 能力的工具（`get_account`、`create_git_project`、`upload_file`、`get_build_logs`、`get_runtime_logs`、`redeploy`、`promote_deployment`、域名与证书类等）暂不注册，不以新增字段冒充能力。
 
 新增工具时，对应的 Action 要同时在 trtc-cgi 的 OAuth 白名单里放行，并且在 ef-api 上带空间范围注解（`@ZoneMode` 或 `@OAuthAccountLevel`），否则 OAuth token 调不通。

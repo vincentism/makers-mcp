@@ -39,7 +39,8 @@ export class MakersApi {
   deploymentSource: string = DEPLOYMENT_SOURCE_UNKNOWN;
 
   constructor(
-    private readonly apiBase: string,
+    /** 平台 API 地址；用于判断当前接入的是国际站还是中国站。 */
+    readonly apiBase: string,
     private readonly token: string,
     private readonly fetchFn: FetchFn = fetch,
   ) {}

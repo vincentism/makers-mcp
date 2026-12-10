@@ -4,6 +4,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
 import { deployFiles, type Uploader } from "./deploy.js";
+import { bareHost, needsAccessParams, resolveAccessUrl, siteNeedsAccessParams } from "./access-url.js";
 import { MakersApiError, MakersApiUnavailableError, TokenRejectedError, type MakersApi } from "./makers-api.js";
 import { isProvidedSource } from "./source.js";
 import {
@@ -156,6 +157,65 @@ const DEPLOYMENT_STATUS: Record<string, string> = {
 const terminalStatuses = new Set(["ready", "failed", "canceled", "invalid"]);
 /** 回滚前核对目标部署时最多查看的部署条数。 */
 const ROLLBACK_LOOKUP_LIMIT = 100;
+/** list_deployments 每次最多为多少条预览环境的部署申请访问签名。 */
+const LIST_PREVIEW_SIGN_LIMIT = 5;
+
+/** 按 ID 查项目，用于确定预设域名、加速区域和建站模式。 */
+const findProject = async (api: MakersApi, zoneId: string, projectId: string): Promise<Json | undefined> => {
+  const response = await api.call("DescribePagesProjects", { ...zoneParams(zoneId), ProjectIds: [projectId], Offset: 0, Limit: 1 });
+  return firstRecords(response, ["Projects"]).find((p) => String(p.ProjectId ?? "") === projectId);
+};
+
+/** 按 ID 查部署，用于取得这次部署自己的访问域名。 */
+const findDeployment = async (api: MakersApi, zoneId: string, projectId: string, id: string): Promise<Json | undefined> => {
+  const response = await api.call("DescribePagesDeployments", {
+    ...zoneParams(zoneId),
+    ProjectId: projectId,
+    DeploymentIds: [id],
+    Offset: 0,
+    Limit: 1,
+  });
+  return firstRecords(response, ["Deployments", "DeploymentSet"]).find((d) => String(d.DeploymentId ?? "") === id);
+};
+
+const accessHostOf = (project: Json | undefined): { isTld?: number; area?: string } => {
+  const isTld = Number(project?.IsTld);
+  const area = str(project?.Area);
+  return { ...(Number.isFinite(isTld) ? { isTld } : {}), ...(area ? { area } : {}) };
+};
+
+/** 部署创建后解析可直接打开的链接。解析失败不影响已经创建的部署，只返回提示。 */
+async function resolveDeploymentLink(
+  api: MakersApi,
+  scope: { zoneId: string; projectId: string; deploymentId: string; target: string },
+): Promise<{ url: string | null; warnings: string[] }> {
+  const failed = (reason: string): { url: null; warnings: string[] } => ({
+    url: null,
+    warnings: [`部署已创建，但未能生成访问链接：${reason}请用 list_deployments 查询这次部署。`],
+  });
+  try {
+    const project = await findProject(api, scope.zoneId, scope.projectId);
+    // 生产环境访问的是项目域名，预览环境访问的是这次部署自己的域名；查不到时与 CLI 一样退回项目域名。
+    const presetHost = bareHost(str(project?.PresetDomain));
+    let host = presetHost;
+    if (scope.target === "preview") {
+      try {
+        host = bareHost(str((await findDeployment(api, scope.zoneId, scope.projectId, scope.deploymentId))?.PreviewUrl)) || presetHost;
+      } catch (error) {
+        if (!(error instanceof MakersApiError)) throw error;
+      }
+    }
+    if (!host) return failed("没有查到部署地址。");
+    const link = await resolveAccessUrl(api, { host, ...accessHostOf(project) });
+    return { url: link.url, warnings: link.warning ? [link.warning] : [] };
+  } catch (error) {
+    if (error instanceof TokenRejectedError) throw error;
+    if (!(error instanceof MakersApiError || error instanceof MakersApiUnavailableError)) throw error;
+    // 平台不可用会让整次响应变成 503；这里只是链接解析失败，部署本身已经创建成功。
+    if (error instanceof MakersApiUnavailableError) api.unavailable = false;
+    return failed(`平台返回“${error.message}”。`);
+  }
+}
 
 export interface ToolOptions {
   /** 验票时已经拿到的授权空间列表，list_workspaces 直接复用，避免同一请求里重复查询。 */
@@ -237,7 +297,7 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
   server.registerTool(
     "list_deployments",
     {
-      description: "列出项目的部署记录（按创建时间倒序）。",
+      description: "列出项目的部署记录（按创建时间倒序）。previewUrl 是可直接打开的链接；中国站已就绪的部署会带上访问参数，其余情况不带。",
       inputSchema: { workspaceId, projectId, limit },
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
@@ -251,20 +311,45 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
           OrderBy: "CreatedOn",
           OrderType: "Desc",
         });
-        const items = firstRecords(response, ["Deployments", "DeploymentSet"]).map((d) => {
-          const status = DEPLOYMENT_STATUS[String(d.Status ?? "")] ?? "unknown";
-          const env = str(d.Env);
-          return present({
-            workspaceId: args.workspaceId,
-            projectId: args.projectId,
-            deploymentId: str(d.DeploymentId),
-            target: env === "Production" ? "production" : env === "Preview" ? "preview" : undefined,
-            status,
-            terminal: terminalStatuses.has(status),
-            previewUrl: str(d.PreviewUrl) ?? str(d.PresetDomain) ?? null,
-            createdAt: str(d.CreatedOn),
-          });
-        });
+        // 中国站的默认域名要带访问参数才能打开：查一次项目，给已就绪的部署补上签名。
+        let project: Json | undefined;
+        if (siteNeedsAccessParams(api.apiBase)) {
+          try {
+            project = await findProject(api, args.workspaceId, args.projectId);
+          } catch (error) {
+            // 查不到项目只影响签名，部署记录照常返回。
+            if (!(error instanceof MakersApiError)) throw error;
+          }
+        }
+        const signable = project ? needsAccessParams(api.apiBase, accessHostOf(project)) : false;
+        const presetHost = bareHost(str(project?.PresetDomain));
+        const signed = new Map<string, Promise<string>>();
+        let previewBudget = LIST_PREVIEW_SIGN_LIMIT;
+        const items = await Promise.all(
+          firstRecords(response, ["Deployments", "DeploymentSet"]).map(async (d) => {
+            const status = DEPLOYMENT_STATUS[String(d.Status ?? "")] ?? "unknown";
+            const env = str(d.Env);
+            const target = env === "Production" ? "production" : env === "Preview" ? "preview" : undefined;
+            let previewUrl = str(d.PreviewUrl) ?? str(d.PresetDomain) ?? null;
+            const host = target === "production" ? presetHost || bareHost(previewUrl ?? undefined) : bareHost(previewUrl ?? undefined);
+            if (signable && status === "ready" && host && (target === "production" || previewBudget-- > 0)) {
+              if (!signed.has(host)) {
+                signed.set(host, resolveAccessUrl(api, { host, ...accessHostOf(project) }).then((link) => link.url));
+              }
+              previewUrl = (await signed.get(host)) ?? null;
+            }
+            return present({
+              workspaceId: args.workspaceId,
+              projectId: args.projectId,
+              deploymentId: str(d.DeploymentId),
+              target,
+              status,
+              terminal: terminalStatuses.has(status),
+              previewUrl,
+              createdAt: str(d.CreatedOn),
+            });
+          }),
+        );
         return page(items.filter((item) => item.deploymentId && item.target));
       }),
   );
@@ -289,7 +374,8 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
   server.registerTool(
     "deploy",
     {
-      description: "把内联文件直接部署到项目（仅限直传项目）。二进制文件用 base64；整个请求不能超过约 6 MB。",
+      description:
+        "把内联文件直接部署到项目（仅限直传项目）。二进制文件用 base64；整个请求不能超过约 6 MB。返回的 url 是可直接打开的链接。",
       inputSchema: { workspaceId, projectId, target, source: inlineSource, platform },
       annotations: { idempotentHint: false },
     },
@@ -306,13 +392,16 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
           },
           options.upload,
         );
-        return {
-          workspaceId: args.workspaceId,
+        const link = await resolveDeploymentLink(api, {
+          zoneId: args.workspaceId,
           projectId: args.projectId,
           deploymentId: deployment.DeploymentId,
           target: args.target,
-          accepted: true,
-        };
+        });
+        return withWarnings(
+          { workspaceId: args.workspaceId, projectId: args.projectId, deploymentId: deployment.DeploymentId, target: args.target, accepted: true, url: link.url },
+          link.warnings,
+        );
       }),
   );
 
@@ -362,7 +451,7 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
     "complete_upload",
     {
       description:
-        "COS 直传第三步：确认 zip 已上传到 prepare_upload 返回的地址，并创建部署。找不到上传对象时会返回 UPLOAD_NOT_READY，此时请改用 deploy 的内联方式。",
+        "COS 直传第三步：确认 zip 已上传到 prepare_upload 返回的地址，并创建部署。找不到上传对象时会返回 UPLOAD_NOT_READY，此时请改用 deploy 的内联方式。返回的 url 是可直接打开的链接。",
       inputSchema: { workspaceId, projectId, uploadId: z.string().min(1).max(512).describe("prepare_upload 返回的 uploadId"), target, platform },
       annotations: { idempotentHint: false },
     },
@@ -374,6 +463,12 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
           { zoneId: args.workspaceId, projectId: args.projectId, uploadId: args.uploadId, env: args.target === "preview" ? "Preview" : "Production" },
           options.head,
         );
+        const link = await resolveDeploymentLink(api, {
+          zoneId: args.workspaceId,
+          projectId: args.projectId,
+          deploymentId: completed.DeploymentId,
+          target: args.target,
+        });
         const data = {
           workspaceId: args.workspaceId,
           projectId: args.projectId,
@@ -382,12 +477,14 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
           accepted: true,
           archiveSizeBytes: completed.archiveSizeBytes,
           verified: completed.verified,
+          url: link.url,
         };
-        return completed.verified
-          ? data
-          : withWarnings(data, [
-              "平台临时凭据不允许读取已上传的对象，未能确认文件是否完整。已直接创建部署；如果部署失败，请确认 zip 已完整上传到 prepare_upload 返回的地址。",
-            ]);
+        return withWarnings(data, [
+          ...(completed.verified
+            ? []
+            : ["平台临时凭据不允许读取已上传的对象，未能确认文件是否完整。已直接创建部署；如果部署失败，请确认 zip 已完整上传到 prepare_upload 返回的地址。"]),
+          ...link.warnings,
+        ]);
       }),
   );
 
