@@ -41,12 +41,16 @@ const target = z
   .enum(["preview", "production"])
   .describe("明确的部署环境；生产调用须先取得用户明确意图；宿主无安全确认能力时转控制台。");
 
+/** zip 内的相对路径：反斜线和控制字符在参数校验阶段就拦下，不交给平台判断。 */
+const relativePath = (description: string) =>
+  z.string().min(1).max(512).regex(/^[^\\\x00-\x1f\x7f]+$/, "路径不能包含反斜线或控制字符").describe(description);
+
 const inlineSource = z.object({
   type: z.literal("inline"),
   files: z
     .array(
       z.object({
-        path: z.string().min(1).max(512).describe("相对文件路径；禁止绝对路径、..、反斜线和控制字符。"),
+        path: relativePath("相对文件路径；禁止绝对路径、..、反斜线和控制字符。"),
         content: z.string(),
         encoding: z.enum(["utf-8", "base64"]).optional(),
       }),
@@ -55,13 +59,14 @@ const inlineSource = z.object({
     .max(1000),
 });
 
-const envVars = z.array(z.object({ key: z.string().min(1), value: z.string() })).min(1);
+/** 平台不接受空值，整批修改都会被拒绝；清空变量请走 delete_env_vars。 */
+const envVars = z.array(z.object({ key: z.string().min(1), value: z.string().min(1).describe("环境变量的值，不能为空") })).min(1);
 
 const platform = z
   .string()
   .max(64)
   .optional()
-  .describe("发起本次部署的 AI 客户端（宿主），格式为 mcp-<宿主>，例如 WorkBuddy 传 mcp-workbuddy；不确定宿主时不要传。仅用于统计。");
+  .describe("发起本次操作（创建项目或部署）的 AI 客户端（宿主），格式为 mcp-<宿主>，例如 WorkBuddy 传 mcp-workbuddy；不确定宿主时不要传。仅用于统计。");
 
 const requestId = () => `req_${randomBytes(8).toString("hex")}`;
 const str = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
@@ -90,8 +95,9 @@ const ERROR_CODES: Record<string, { code: string; nextAction: string; retryable?
   InvalidParameter: { code: "INVALID_ARGUMENT", nextAction: "fix_arguments" },
   NotFound: { code: "NOT_FOUND", nextAction: "check_resource" },
   ResourceNotFound: { code: "NOT_FOUND", nextAction: "check_resource" },
-  LimitExceeded: { code: "QUOTA_EXCEEDED", nextAction: "reduce_payload" },
-  QuotaExceeded: { code: "QUOTA_EXCEEDED", nextAction: "reduce_payload" },
+  // 额度超限多为项目数、部署数达到上限，不是请求体积问题，不能让模型去减小体积。
+  LimitExceeded: { code: "QUOTA_EXCEEDED", nextAction: "check_resource" },
+  QuotaExceeded: { code: "QUOTA_EXCEEDED", nextAction: "check_resource" },
   RequestLimitExceeded: { code: "RATE_LIMITED", nextAction: "retry_later", retryable: true },
   InvalidState: { code: "INVALID_STATE", nextAction: "read_latest" },
   PayloadTooLarge: { code: "PAYLOAD_TOO_LARGE", nextAction: "reduce_payload" },
@@ -277,17 +283,18 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
     "create_project",
     {
       description: "在工作空间里新建一个直传（Upload）项目，之后用 deploy 上传文件部署。",
-      inputSchema: { workspaceId, name: z.string().min(1).max(54).describe("项目名"), area: z.enum(["mainland", "overseas", "global"]).optional() },
+      inputSchema: { workspaceId, name: z.string().min(1).max(54).describe("项目名"), area: z.enum(["mainland", "overseas", "global"]).optional(), platform },
       annotations: { idempotentHint: false },
     },
     (args) =>
       run(async () => {
+        applyPlatform(api, args.platform);
         const response = await api.call("CreatePagesProject", {
           ...zoneParams(args.workspaceId),
           Name: args.name,
           Provider: "Upload",
           Channel: "Custom",
-          Source: "mcp",
+          Source: api.deploymentSource,
           ...(args.area ? { Area: args.area } : {}),
         });
         return { workspaceId: args.workspaceId, projectId: String(response.ProjectId ?? "") };
@@ -297,7 +304,7 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
   server.registerTool(
     "list_deployments",
     {
-      description: "列出项目的部署记录（按创建时间倒序）。previewUrl 是可直接打开的链接；中国站已就绪的部署会带上访问参数，其余情况不带。",
+      description: "列出项目的部署记录（按创建时间倒序）。previewUrl 是可直接打开的链接；中国站已就绪的部署会带上访问参数，其余情况不带；中国站已失效的部署不返回链接。",
       inputSchema: { workspaceId, projectId, limit },
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
@@ -345,7 +352,8 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
               target,
               status,
               terminal: terminalStatuses.has(status),
-              previewUrl,
+              // 失效部署的域名既打不开也不能回滚，不再作为中国站的裸链接返回，避免 AI 误当成可用地址。
+              previewUrl: signable && status === "invalid" ? null : previewUrl,
               createdAt: str(d.CreatedOn),
             });
           }),
@@ -375,7 +383,7 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
     "deploy",
     {
       description:
-        "把内联文件直接部署到项目（仅限直传项目）。二进制文件用 base64；整个请求不能超过约 6 MB。返回的 url 是可直接打开的链接。",
+        "把内联文件直接部署到项目（仅限直传项目）。二进制文件用 base64；整个请求不能超过约 6 MB，接近上限时请改用 prepare_upload / complete_upload 分步上传。返回的 url 是可直接打开的链接。",
       inputSchema: { workspaceId, projectId, target, source: inlineSource, platform },
       annotations: { idempotentHint: false },
     },
@@ -414,7 +422,7 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
         workspaceId,
         projectId,
         files: z
-          .array(z.object({ path: z.string().min(1).max(512).describe("zip 内的相对路径"), sizeBytes: z.number().int().min(0).describe("该文件解压后的大小") }))
+          .array(z.object({ path: relativePath("zip 内的相对路径；禁止绝对路径、..、反斜线和控制字符"), sizeBytes: z.number().int().min(0).describe("该文件解压后的大小") }))
           .min(1)
           .max(1000)
           .describe("声明 zip 中包含的文件，只用于校验，不包含内容"),
@@ -491,13 +499,13 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
   server.registerTool(
     "rollback_deployment",
     {
-      description: "把项目的线上版本切回指定的历史部署。只能回滚到生产环境中部署成功的版本；预览环境的部署不能作为回滚目标。结果需到控制台核对，不承诺原子切换。",
+      description: "把项目的线上版本切回指定的历史部署。只能回滚到生产环境中部署成功、且仍然有效的版本；预览环境或已失效的部署不能作为回滚目标。结果需到控制台核对，不承诺原子切换。",
       inputSchema: { workspaceId, projectId, targetDeploymentId: deploymentId },
       annotations: { destructiveHint: true, idempotentHint: false },
     },
     (args) =>
       run(async () => {
-        // 平台只接受生产环境的成功部署作为回滚目标。先核对，不合规时不向平台发起回滚请求。
+        // 平台只接受生产环境中成功且仍有效的部署作为回滚目标。先核对，不合规时不向平台发起回滚请求。
         const list = await api.call("DescribePagesDeployments", {
           ...zoneParams(args.workspaceId),
           ProjectId: args.projectId,
@@ -515,8 +523,12 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
             "NotFound",
           );
         }
-        if (str(target.Env) !== "Production" || str(target.Status) !== "Success") {
-          throw new MakersApiError("只能回滚到生产环境中部署成功的版本；预览环境的部署不能作为回滚目标。", "InvalidState");
+        const status = str(target.Status);
+        if (DEPLOYMENT_STATUS[status ?? ""] === "invalid") {
+          throw new MakersApiError("目标部署已失效，不能作为回滚目标。请先用 list_deployments 找一条仍有效的生产环境部署。", "InvalidState");
+        }
+        if (str(target.Env) !== "Production" || status !== "Success") {
+          throw new MakersApiError("只能回滚到生产环境中部署成功、且仍然有效的版本；预览环境的部署不能作为回滚目标。", "InvalidState");
         }
         const response = await api.call("RevertPagesDeployment", {
           ...zoneParams(args.workspaceId),
@@ -555,7 +567,7 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
   server.registerTool(
     "set_env_vars",
     {
-      description: "新增或修改项目的环境变量（按 key 覆盖）。",
+      description: "新增或修改项目的环境变量（按 key 覆盖）。值不能为空；清空变量请用 delete_env_vars。",
       inputSchema: { workspaceId, projectId, items: envVars },
       annotations: { idempotentHint: true },
     },

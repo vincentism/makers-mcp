@@ -19,7 +19,7 @@ export function resolveClient(headers: Pick<Headers, "get">): string | undefined
   return undefined;
 }
 
-/** 创建部署时带给平台的 Source：`mcp-<宿主>`，识别不到宿主时为 `mcp-unknown`。 */
+/** 创建项目或部署时带给平台的 Source：`mcp-<宿主>`，识别不到宿主时为 `mcp-unknown`。 */
 export function resolveDeploymentSource(headers: Pick<Headers, "get">): string {
   const client = resolveClient(headers);
   const label = client ? `mcp-${client}` : DEPLOYMENT_SOURCE_UNKNOWN;
