@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { handleRequest } from "../src/server.js";
 import { checkUploadPlan, cosPutUrlSigner } from "../src/upload.js";
-import { CN_ENV, ENV, ZONES_PAYLOAD, callTool, mockFetch, ok, project } from "./helpers.js";
+import { CN_ENV, ENV, ZONES_PAYLOAD, callTool, mcpRequest, mockFetch, ok, project } from "./helpers.js";
 
 type ToolBody = { result: { isError?: boolean; content: { text: string }[]; structuredContent?: Record<string, unknown> } };
 
@@ -498,6 +498,18 @@ describe("COS 直传", () => {
       const res = await handleRequest(withHeaders(callTool("list_projects", { workspaceId: "zone-a" }), { "user-agent": "WorkBuddy/1.2.3" }), ENV, { fetch: mock.fetch });
       expect(((await res.json()) as ToolBody).result.isError).toBeFalsy();
       expect(mock.calls.some((c) => "Source" in c.body)).toBe(false);
+    });
+
+    it("platform 参数的说明列出各宿主的标签，请求头识别不到的宿主也能自己填", async () => {
+      const mock = mockFetch({ probe: ZONES_PAYLOAD });
+      const res = await handleRequest(mcpRequest("tools/list", {}), ENV, { fetch: mock.fetch });
+      const tools = ((await res.json()) as { result: { tools: { name: string; inputSchema: { properties?: Record<string, { description?: string }> } }[] } }).result.tools;
+      for (const name of ["create_project", "deploy", "complete_upload"]) {
+        const description = tools.find((tool) => tool.name === name)!.inputSchema.properties!.platform!.description!;
+        for (const label of ["mcp-workbuddy", "mcp-doubao", "mcp-claude-code", "mcp-codex", "mcp-cursor", "mcp-codebuddy"]) {
+          expect(description, `${name} 的 platform 说明缺少 ${label}`).toContain(label);
+        }
+      }
     });
   });
 

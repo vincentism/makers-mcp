@@ -62,7 +62,10 @@ const platform = z
   .string()
   .max(64)
   .optional()
-  .describe("发起本次操作（创建项目或部署）的 AI 客户端（宿主），格式为 mcp-<宿主>，例如 WorkBuddy 传 mcp-workbuddy；不确定宿主时不要传。仅用于统计。");
+  // 服务端只能从请求头识别 WorkBuddy，其它宿主全靠模型在这里自报，所以要把标签表写全。
+  .describe(
+    "发起本次操作（创建项目或部署）的 AI 客户端（宿主），格式为 mcp-<宿主>，仅用于统计。按你实际运行所在的客户端填写：WorkBuddy 传 mcp-workbuddy，豆包传 mcp-doubao，Claude Code 传 mcp-claude-code，Codex 传 mcp-codex，Cursor 传 mcp-cursor，CodeBuddy 传 mcp-codebuddy。能确定自己运行在哪个客户端时每次都传，创建项目时尤其要传（项目的来源只在创建时记录，之后补不了）；确实无法确定时不要传。",
+  );
 
 const requestId = () => `req_${randomBytes(8).toString("hex")}`;
 const str = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
