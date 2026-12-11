@@ -4,7 +4,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
 import { deployFiles, type Uploader } from "./deploy.js";
-import { bareHost, needsAccessParams, resolveAccessUrl, siteNeedsAccessParams } from "./access-url.js";
+import { bareHost, needsAccessParams, resolveAccessUrl } from "./access-url.js";
 import { MakersApiError, MakersApiUnavailableError, TokenRejectedError, type MakersApi } from "./makers-api.js";
 import { isProvidedSource } from "./source.js";
 import {
@@ -303,7 +303,7 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
   server.registerTool(
     "list_deployments",
     {
-      description: "列出项目的部署记录（按创建时间倒序）。previewUrl 是可直接打开的链接；中国站已就绪的部署会带上访问参数，其余情况不带；中国站已失效的部署不返回链接。",
+      description: "列出项目的部署记录（按创建时间倒序）。previewUrl 是可直接打开的链接；加速区域为 global / mainland 的项目，已就绪的部署会带上访问参数，其余情况不带；这类项目里已失效的部署不返回链接。",
       inputSchema: { workspaceId, projectId, limit },
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
@@ -317,19 +317,18 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
           OrderBy: "CreatedOn",
           OrderType: "Desc",
         });
-        // 中国站的默认域名要带访问参数才能打开：查一次项目，给已就绪的部署补上签名。
+        // 加速区域为 global / mainland 的项目，默认域名要带访问参数才能打开（国际站也一样）：
+        // 查一次项目，按项目的加速区域给已就绪的部署补上签名。
         let project: Json | undefined;
-        if (siteNeedsAccessParams(api.apiBase)) {
-          try {
-            project = await findProject(api, args.workspaceId, args.projectId);
-          } catch (error) {
-            // 查不到项目只影响签名，部署记录照常返回。
-            if (!(error instanceof MakersApiError)) throw error;
-          }
+        try {
+          project = await findProject(api, args.workspaceId, args.projectId);
+        } catch (error) {
+          // 查不到项目只影响签名，部署记录照常返回。
+          if (!(error instanceof MakersApiError)) throw error;
         }
-        const signable = project ? needsAccessParams(api.apiBase, accessHostOf(project)) : false;
-        // 失效部署的域名打不开也不能回滚。按站点判断，不依赖项目查询是否成功：查不到项目时同样不给裸链接。
-        const hideInvalid = siteNeedsAccessParams(api.apiBase);
+        const signable = project ? needsAccessParams(accessHostOf(project)) : false;
+        // 失效部署的域名打不开也不能回滚。项目查不到时无法判断是否需要访问参数，同样不给裸链接。
+        const hideInvalid = project ? signable : true;
         const presetHost = bareHost(str(project?.PresetDomain));
         const signed = new Map<string, Promise<string>>();
         let previewBudget = LIST_PREVIEW_SIGN_LIMIT;
