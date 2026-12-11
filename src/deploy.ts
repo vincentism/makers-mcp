@@ -40,11 +40,11 @@ export const cosUploader: Uploader = async (request) => {
   });
 };
 
-/** 拒绝绝对路径、..、反斜线、控制字符和空路径，避免 zip 里出现越界或异常条目。 */
+/** 拒绝绝对路径、.. 和空路径，避免 zip 里出现越界条目。 */
 export function normalizeFilePath(raw: string): string {
-  const path = raw.replace(/^\.\/+/, "");
+  const path = raw.replace(/\\/g, "/").replace(/^\.\/+/, "");
   const segments = path.split("/");
-  if (!path || /[\\\x00-\x1f\x7f]/.test(raw) || path.startsWith("/") || segments.some((s) => s === ".." || s === "")) {
+  if (!path || path.startsWith("/") || segments.some((s) => s === ".." || s === "")) {
     throw new MakersApiError(`非法文件路径：${raw}`, "InvalidParameter");
   }
   return path;

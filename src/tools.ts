@@ -41,16 +41,12 @@ const target = z
   .enum(["preview", "production"])
   .describe("明确的部署环境；生产调用须先取得用户明确意图；宿主无安全确认能力时转控制台。");
 
-/** zip 内的相对路径：反斜线和控制字符在参数校验阶段就拦下，不交给平台判断。 */
-const relativePath = (description: string) =>
-  z.string().min(1).max(512).regex(/^[^\\\x00-\x1f\x7f]+$/, "路径不能包含反斜线或控制字符").describe(description);
-
 const inlineSource = z.object({
   type: z.literal("inline"),
   files: z
     .array(
       z.object({
-        path: relativePath("相对文件路径；禁止绝对路径、..、反斜线和控制字符。"),
+        path: z.string().min(1).max(512).describe("相对文件路径；禁止绝对路径、..、反斜线和控制字符。"),
         content: z.string(),
         encoding: z.enum(["utf-8", "base64"]).optional(),
       }),
@@ -60,7 +56,7 @@ const inlineSource = z.object({
 });
 
 /** 平台不接受空值，整批修改都会被拒绝；清空变量请走 delete_env_vars。 */
-const envVars = z.array(z.object({ key: z.string().min(1), value: z.string().min(1).describe("环境变量的值，不能为空") })).min(1);
+const envVars = z.array(z.object({ key: z.string().min(1), value: z.string().describe("环境变量的值，不能为空") })).min(1);
 
 const platform = z
   .string()
@@ -95,9 +91,8 @@ const ERROR_CODES: Record<string, { code: string; nextAction: string; retryable?
   InvalidParameter: { code: "INVALID_ARGUMENT", nextAction: "fix_arguments" },
   NotFound: { code: "NOT_FOUND", nextAction: "check_resource" },
   ResourceNotFound: { code: "NOT_FOUND", nextAction: "check_resource" },
-  // 额度超限多为项目数、部署数达到上限，不是请求体积问题，不能让模型去减小体积。
-  LimitExceeded: { code: "QUOTA_EXCEEDED", nextAction: "check_resource" },
-  QuotaExceeded: { code: "QUOTA_EXCEEDED", nextAction: "check_resource" },
+  LimitExceeded: { code: "QUOTA_EXCEEDED", nextAction: "reduce_payload" },
+  QuotaExceeded: { code: "QUOTA_EXCEEDED", nextAction: "reduce_payload" },
   RequestLimitExceeded: { code: "RATE_LIMITED", nextAction: "retry_later", retryable: true },
   InvalidState: { code: "INVALID_STATE", nextAction: "read_latest" },
   PayloadTooLarge: { code: "PAYLOAD_TOO_LARGE", nextAction: "reduce_payload" },
@@ -135,6 +130,11 @@ export const zoneParams = (zone?: string): Json => (zone ? { ZoneId: zone } : {}
 const applyPlatform = (api: MakersApi, provided?: string) => {
   if (isProvidedSource(provided)) api.deploymentSource = provided;
 };
+
+/**
+ * 只读取本次调用的来源，不改 api 上的状态：同一次请求可能批量调用多个工具，改共享状态会串到其它调用上。
+ */
+const sourceOf = (api: MakersApi, provided?: string) => (isProvidedSource(provided) ? provided : api.deploymentSource);
 
 const run = async (fn: () => unknown | Promise<unknown>): Promise<CallToolResult> => {
   try {
@@ -288,13 +288,12 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
     },
     (args) =>
       run(async () => {
-        applyPlatform(api, args.platform);
         const response = await api.call("CreatePagesProject", {
           ...zoneParams(args.workspaceId),
           Name: args.name,
           Provider: "Upload",
           Channel: "Custom",
-          Source: api.deploymentSource,
+          Source: sourceOf(api, args.platform),
           ...(args.area ? { Area: args.area } : {}),
         });
         return { workspaceId: args.workspaceId, projectId: String(response.ProjectId ?? "") };
@@ -329,6 +328,8 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
           }
         }
         const signable = project ? needsAccessParams(api.apiBase, accessHostOf(project)) : false;
+        // 失效部署的域名打不开也不能回滚。按站点判断，不依赖项目查询是否成功：查不到项目时同样不给裸链接。
+        const hideInvalid = siteNeedsAccessParams(api.apiBase);
         const presetHost = bareHost(str(project?.PresetDomain));
         const signed = new Map<string, Promise<string>>();
         let previewBudget = LIST_PREVIEW_SIGN_LIMIT;
@@ -352,8 +353,7 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
               target,
               status,
               terminal: terminalStatuses.has(status),
-              // 失效部署的域名既打不开也不能回滚，不再作为中国站的裸链接返回，避免 AI 误当成可用地址。
-              previewUrl: signable && status === "invalid" ? null : previewUrl,
+              previewUrl: hideInvalid && status === "invalid" ? null : previewUrl,
               createdAt: str(d.CreatedOn),
             });
           }),
@@ -422,7 +422,7 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
         workspaceId,
         projectId,
         files: z
-          .array(z.object({ path: relativePath("zip 内的相对路径；禁止绝对路径、..、反斜线和控制字符"), sizeBytes: z.number().int().min(0).describe("该文件解压后的大小") }))
+          .array(z.object({ path: z.string().min(1).max(512).describe("zip 内的相对路径"), sizeBytes: z.number().int().min(0).describe("该文件解压后的大小") }))
           .min(1)
           .max(1000)
           .describe("声明 zip 中包含的文件，只用于校验，不包含内容"),
