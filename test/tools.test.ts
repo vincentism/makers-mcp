@@ -46,7 +46,7 @@ describe("工具参数映射", () => {
   });
 
   it.each([
-    ["create_project", { name: "site", area: "global" }, { Action: "CreatePagesProject", Name: "site", Provider: "Upload", Channel: "Custom", Source: "mcp", Area: "global" }],
+    ["create_project", { name: "site", area: "global" }, { Action: "CreatePagesProject", Name: "site", Provider: "Upload", Channel: "Custom", Source: "mcp-unknown", Area: "global" }],
     ["list_deployments", { projectId: "p1" }, { Action: "DescribePagesDeployments", ProjectId: "p1", Offset: 0, Limit: 20, OrderBy: "CreatedOn", OrderType: "Desc" }],
     ["get_deployment_log", { projectId: "p1", deploymentId: "d1" }, { Action: "DescribePagesDeploymentLog", ProjectId: "p1", DeploymentId: "d1" }],
     ["list_env_vars", { projectId: "p1" }, { Action: "DescribePagesProjectEnvs", ProjectId: "p1" }],
@@ -105,12 +105,29 @@ describe("工具参数映射", () => {
       expect(actions).toEqual(["DescribePagesDeployments"]);
     });
 
+    it("已失效的部署不能作为回滚目标，不调用平台回滚", async () => {
+      const { body, actions } = await rollback([{ DeploymentId: "d1", Env: "Production", Status: "Invalid" }]);
+      expect(body.result.isError).toBe(true);
+      expect(body.result.structuredContent).toMatchObject({ ok: false, error: { code: "INVALID_STATE" } });
+      expect(body.result.content[0]!.text).toContain("已失效");
+      expect(actions).toEqual(["DescribePagesDeployments"]);
+    });
+
     it("找不到目标部署时不调用平台回滚", async () => {
       const { body, actions } = await rollback([{ DeploymentId: "d2", Env: "Production", Status: "Success" }]);
       expect(body.result.isError).toBe(true);
       expect(body.result.structuredContent).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
       expect(actions).toEqual(["DescribePagesDeployments"]);
     });
+  });
+
+  it("额度超限按契约返回 QUOTA_EXCEEDED + reduce_payload", async () => {
+    const { body } = await invoke(
+      "create_project",
+      { workspaceId: "zone-a", name: "p2" },
+      { CreatePagesProject: { Code: 0, Data: { Response: { RequestId: "r11", Error: { Code: "LimitExceeded", Message: "项目数量达到上限" } } } } },
+    );
+    expect(body.result.structuredContent).toMatchObject({ ok: false, error: { code: "QUOTA_EXCEEDED", retryable: false, nextAction: "reduce_payload" } });
   });
 
   it("平台 ResourceNotFound 映射为 NOT_FOUND，而不是参数错误", async () => {
@@ -249,6 +266,26 @@ describe("deploy", () => {
     expect(mock.calls.filter((c) => c.body.Action !== "DescribePagesAuthorizedZones")).toHaveLength(0);
     expect(upload).not.toHaveBeenCalled();
   });
+
+  it("反斜线路径按原有行为规范化为 /，部署照常进行", async () => {
+    const uploaded: Buffer[] = [];
+    const upload = vi.fn(async (request: { body: Buffer }) => {
+      uploaded.push(request.body);
+    });
+    const mock = mockFetch({
+      probe: ZONES_PAYLOAD,
+      api: { DescribePagesCosTempToken: credentials, CreatePagesDeployment: ok({ DeploymentId: "d1" }), DescribePagesProjects: project() },
+    });
+    const res = await handleRequest(
+      callTool("deploy", { workspaceId: "zone-a", projectId: "p1", target: "production", source: { type: "inline", files: [{ path: "img\\a.png", content: "x" }] } }),
+      ENV,
+      { fetch: mock.fetch, upload },
+    );
+    expect(((await res.json()) as ToolBody).result.isError).toBeFalsy();
+    expect(upload).toHaveBeenCalledTimes(1);
+    const archive = await JSZip.loadAsync(uploaded[0]!);
+    expect(Object.keys(archive.files).filter((name) => !archive.files[name]!.dir)).toEqual(["img/a.png"]);
+  });
 });
 
 describe("COS 直传", () => {
@@ -275,6 +312,7 @@ describe("COS 直传", () => {
     expect(checkUploadPlan(files)).toEqual({ files, totalBytes: 2060 });
     expect(() => checkUploadPlan([{ path: "a", sizeBytes: 1 }, { path: "a", sizeBytes: 1 }])).toThrow("文件重复");
     expect(() => checkUploadPlan([{ path: "../etc/passwd", sizeBytes: 1 }])).toThrow("非法文件路径");
+    expect(checkUploadPlan([{ path: "img\\a.png", sizeBytes: 1 }]).files).toEqual([{ path: "img/a.png", sizeBytes: 1 }]);
     expect(() => checkUploadPlan([{ path: "a.bin", sizeBytes: 33 * 1024 * 1024 }])).toThrow("单文件上限");
   });
 
@@ -351,7 +389,7 @@ describe("COS 直传", () => {
     });
   });
 
-  describe("部署来源", () => {
+  describe("来源标签（创建项目与部署）", () => {
     const sourceCredentials = ok({
       Bucket: "bucket-1250000000",
       Region: "ap-guangzhou",
@@ -360,12 +398,48 @@ describe("COS 直传", () => {
     });
     const withHeaders = (request: Request, headers: Record<string, string>) =>
       new Request(request, { headers: { ...Object.fromEntries(request.headers), ...headers } });
+    const projectArgs = { workspaceId: "zone-a", name: "site" };
+    const createdProjectSource = async (args: Record<string, unknown>, headers: Record<string, string> = {}) => {
+      const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { CreatePagesProject: ok({ ProjectId: "p2" }) } });
+      const res = await handleRequest(withHeaders(callTool("create_project", args), headers), ENV, { fetch: mock.fetch });
+      expect(((await res.json()) as ToolBody).result.isError).toBeFalsy();
+      return mock.calls.find((c) => c.body.Action === "CreatePagesProject")!.body.Source;
+    };
     const inline = {
       workspaceId: "zone-a",
       projectId: "p1",
       target: "preview",
       source: { type: "inline", files: [{ path: "index.html", content: "<h1>hi</h1>" }] },
     };
+
+    it("create_project 按请求头识别 WorkBuddy，CreatePagesProject 的 Source 为 mcp-workbuddy", async () => {
+      expect(await createdProjectSource(projectArgs, { "user-agent": "WorkBuddy/1.2.3" })).toBe("mcp-workbuddy");
+    });
+
+    it("create_project 的 platform 优先于请求头，不合法时回落", async () => {
+      const cases: [string | undefined, Record<string, string>, string][] = [
+        ["mcp-doubao", { "user-agent": "WorkBuddy/1.2.3" }, "mcp-doubao"],
+        ["skill-workbuddy", { "x-ide-type": "WorkBuddy" }, "mcp-workbuddy"],
+        [undefined, {}, "mcp-unknown"],
+      ];
+      for (const [platform, headers, expected] of cases) {
+        expect(await createdProjectSource({ ...projectArgs, platform }, headers)).toBe(expected);
+      }
+    });
+
+    it("create_project 的 platform 不影响同一批量请求里其它调用的来源", async () => {
+      const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { CreatePagesProject: ok({ ProjectId: "p2" }) } });
+      const batch = [
+        { jsonrpc: "2.0", id: 101, method: "tools/call", params: { name: "create_project", arguments: { workspaceId: "zone-a", name: "with-platform", platform: "mcp-doubao" } } },
+        { jsonrpc: "2.0", id: 102, method: "tools/call", params: { name: "create_project", arguments: { workspaceId: "zone-a", name: "by-header" } } },
+      ];
+      const res = await handleRequest(withHeaders(new Request(callTool("list_workspaces"), { body: JSON.stringify(batch) }), { "user-agent": "WorkBuddy/1.2.3" }), ENV, {
+        fetch: mock.fetch,
+      });
+      expect(res.status).toBe(200);
+      const sources = mock.calls.filter((c) => c.body.Action === "CreatePagesProject").map((c) => c.body.Source);
+      expect(sources.sort()).toEqual(["mcp-doubao", "mcp-workbuddy"]);
+    });
 
     it("deploy 按请求头识别 WorkBuddy，Source 为 mcp-workbuddy", async () => {
       const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { DescribePagesCosTempToken: sourceCredentials, CreatePagesDeployment: ok({ DeploymentId: "d1" }) } });
@@ -418,7 +492,7 @@ describe("COS 直传", () => {
       }
     });
 
-    it("Source 只加在创建部署上，其它 Action 不带", async () => {
+    it("Source 只加在创建项目或创建部署上，其它 Action 不带", async () => {
       const mock = mockFetch({ probe: ZONES_PAYLOAD, api: { DescribePagesProjects: ok({ Projects: [] }) } });
       const res = await handleRequest(withHeaders(callTool("list_projects", { workspaceId: "zone-a" }), { "user-agent": "WorkBuddy/1.2.3" }), ENV, { fetch: mock.fetch });
       expect(((await res.json()) as ToolBody).result.isError).toBeFalsy();
@@ -619,6 +693,30 @@ describe("部署链接的访问参数（中国站）", () => {
     ]);
     // 同一个域名只申请一次签名。
     expect(encipherTexts(mock)).toEqual(["p1.edgeone.cool", "p1-d2.edgeone.cool", "p1-d4.edgeone.cool"]);
+  });
+
+  it.each([
+    ["项目查询成功", project()],
+    ["项目查询返回业务错误", { Code: 0, Data: { Response: { RequestId: "r12", Error: { Code: "InvalidParameter", Message: "no permission" } } } }],
+    ["项目查询返回空", ok({ Projects: [] })],
+  ])("中国站失效的部署不返回裸链接：%s", async (_label, describeProjects) => {
+    const mock = mockFetch({
+      probe: ZONES_PAYLOAD,
+      api: {
+        DescribePagesProjects: describeProjects,
+        DescribePagesDeployments: ok({
+          Deployments: [
+            { DeploymentId: "D1", Env: "Production", Status: "Invalid", PreviewUrl: "https://p1-d1.edgeone.cool" },
+            { DeploymentId: "D2", Env: "Preview", Status: "Invalid", PreviewUrl: "https://p1-d2.edgeone.cool" },
+          ],
+        }),
+        DescribePagesEncipherToken: encipher,
+      },
+    });
+    const res = await handleRequest(callTool("list_deployments", { workspaceId: "zone-a", projectId: "p1" }), CN_ENV, { fetch: mock.fetch });
+    const items = envelope((await res.json()) as ToolBody).data.items as { previewUrl: string | null }[];
+    expect(items.map((item) => item.previewUrl)).toEqual([null, null]);
+    expect(encipherTexts(mock)).toEqual([]);
   });
 
   it("国际站的 list_deployments 不查项目，也不申请签名", async () => {

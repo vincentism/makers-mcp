@@ -35,7 +35,7 @@ export class MakersApi {
   tokenRejected = false;
   /** 本次请求里是否遇到过平台不可用（用于把整次 MCP 响应改成 503）。 */
   unavailable = false;
-  /** 创建部署时带给平台的来源标签（`mcp-<宿主>` 或 `mcp-unknown`），由入口按请求头解析。 */
+  /** 本次请求带给平台的来源标签（`mcp-<宿主>` 或 `mcp-unknown`），创建项目与创建部署时使用，由入口按请求头解析。 */
   deploymentSource: string = DEPLOYMENT_SOURCE_UNKNOWN;
 
   constructor(
