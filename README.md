@@ -69,7 +69,7 @@ MCP Inspector 或客户端连接 `MAKERS_PUBLIC_URL` 的完整路径：当前默
 
 | 变量 | 说明 |
 | --- | --- |
-| `MAKERS_PUBLIC_URL` | 本服务的对外地址，同时是 OAuth `resource` 标识；带路径时（如 `https://x.com/mcp`）只有该路径接 MCP 请求 |
+| `MAKERS_PUBLIC_URL` | 本服务的对外地址，同时是 OAuth `resource` 标识；带路径时（如 `https://x.com/mcp`）只有该路径接 MCP 请求。从其他域名（如项目的平台默认域名 `*.edgeone.dev`）进来的请求一律 308 到这个地址，按边缘写入的 `eo-pages-host` 判断 |
 | `MAKERS_ISSUER` | 授权服务器 issuer。国际站测试 `https://test-api.edgeone.ai`，正式 `https://pages-api.edgeone.ai` |
 | `MAKERS_API_BASE` | `pages-api /v1` 地址，如 `https://test-api.edgeone.ai/v1` |
 
