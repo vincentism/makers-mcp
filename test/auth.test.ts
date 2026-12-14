@@ -38,6 +38,35 @@ describe("受保护资源元数据", () => {
       'resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp"',
     );
   });
+
+  it("从其他域名（平台默认域名）访问时 308 到对外地址，保留路径和查询串", async () => {
+    const { fetch, calls } = mockFetch({});
+    for (const method of ["GET", "POST"]) {
+      const res = await handleRequest(
+        new Request("https://mcp.example.com/.well-known/oauth-protected-resource?a=1", {
+          method,
+          headers: { "eo-pages-host": "mcp.edgeone.dev" },
+          ...(method === "POST" ? { body: "{}" } : {}),
+        }),
+        ENV,
+        { fetch },
+      );
+      expect(res.status).toBe(308);
+      expect(res.headers.get("Location")).toBe("https://mcp.example.com/.well-known/oauth-protected-resource?a=1");
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it("从对外地址访问时照常返回元数据（域名大小写不敏感）", async () => {
+    const { fetch } = mockFetch({});
+    const res = await handleRequest(
+      new Request(PRM_URL, { headers: { "eo-pages-host": "MCP.example.com" } }),
+      ENV,
+      { fetch },
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ resource: "https://mcp.example.com" });
+  });
 });
 
 describe("验票（DescribePagesAuthorizedZones）", () => {

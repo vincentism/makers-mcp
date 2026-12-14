@@ -54,7 +54,16 @@ export async function handleRequest(request: Request, env: Env, deps: Dependenci
 async function route(request: Request, env: Env, deps: Dependencies): Promise<Response> {
   const config = loadConfig(env);
   const fetchFn = deps.fetch ?? fetch;
-  const { pathname } = new URL(request.url);
+  const { pathname, search } = new URL(request.url);
+
+  // OAuth resource 只有 MAKERS_PUBLIC_URL 一个，授权服务器也只认它。从平台默认域名等其他域名进来的请求
+  // 拿到的元数据和自己连的地址对不上，客户端会拒绝（RFC 9728 §3.3），所以一律 308 到对外地址。
+  // eo-pages-host 由边缘按用户实际访问的域名写入；本地开发没有这个头，不跳转。
+  const canonical = new URL(config.publicUrl);
+  const requestedHost = request.headers.get("eo-pages-host")?.trim().toLowerCase();
+  if (requestedHost && requestedHost !== canonical.host) {
+    return new Response(null, { status: 308, headers: { Location: `${canonical.origin}${pathname}${search}` } });
+  }
 
   if (request.method === "OPTIONS") return new Response(null, { status: 204 });
 
