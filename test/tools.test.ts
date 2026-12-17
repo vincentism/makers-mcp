@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { handleRequest } from "../src/server.js";
 import { checkUploadPlan, cosPutUrlSigner } from "../src/upload.js";
-import { CN_ENV, ENV, ZONES_PAYLOAD, callTool, mcpRequest, mockFetch, ok, project } from "./helpers.js";
+import { CN_ENV, ENV, ZONES_PAYLOAD, callTool, mcpRequest, mockFetch, ok, project, zonesPayload } from "./helpers.js";
 
 type ToolBody = { result: { isError?: boolean; content: { text: string }[]; structuredContent?: Record<string, unknown> } };
 
@@ -27,12 +27,35 @@ describe("工具参数映射", () => {
     const { body, apiCalls } = await invoke("list_workspaces", {});
     expect(apiCalls.map((c) => c.body.Action)).toEqual(["DescribePagesAuthorizedZones"]);
     expect(envelope(body).data).toEqual({
-      items: [{ workspaceId: "zone-a", name: "A" }],
+      items: [{ workspaceId: "zone-a", name: "A", status: "Normal" }],
       nextCursor: null,
       hasMore: false,
     });
     expect(body.result.structuredContent).toMatchObject({ ok: true, warnings: [] });
     expect(body.result.structuredContent!.requestId).toMatch(/^req_/);
+  });
+
+  it("list_workspaces 把停用 / 暂停的空间状态透传给客户端", async () => {
+    const mock = mockFetch({
+      probe: zonesPayload([
+        { ZoneId: "zone-a", ZoneName: "A", Status: "Normal" },
+        { ZoneId: "zone-paused", ZoneName: "Paused", Status: "Paused" },
+        { ZoneId: "zone-forbidden", ZoneName: "Forbidden", Status: "forbidden" },
+      ]),
+    });
+    const res = await handleRequest(callTool("list_workspaces", {}), ENV, { fetch: mock.fetch });
+    expect(res.status).toBe(200);
+    expect(envelope((await res.json()) as ToolBody).data.items).toEqual([
+      { workspaceId: "zone-a", name: "A", status: "Normal" },
+      { workspaceId: "zone-paused", name: "Paused", status: "Paused" },
+      { workspaceId: "zone-forbidden", name: "Forbidden", status: "forbidden" },
+    ]);
+  });
+
+  it("平台没给状态时 list_workspaces 不编造 status，也不丢其它字段", async () => {
+    const mock = mockFetch({ probe: zonesPayload([{ ZoneId: "zone-a", ZoneName: "A" }]) });
+    const res = await handleRequest(callTool("list_workspaces", {}), ENV, { fetch: mock.fetch });
+    expect(envelope((await res.json()) as ToolBody).data.items).toEqual([{ workspaceId: "zone-a", name: "A" }]);
   });
 
   it("workspaceId 映射到 ZoneId", async () => {

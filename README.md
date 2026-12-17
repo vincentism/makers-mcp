@@ -90,6 +90,7 @@ MCP Inspector 或客户端连接 `MAKERS_PUBLIC_URL` 的完整路径：当前默
 工具契约对齐 `pages-mcp-fullstack/docs/mcp-tools-reference.html`（v1.1.0-draft）：
 
 - 参数用 camelCase（`workspaceId` / `projectId` / `deploymentId` / `items` / `keys`），空间类工具的 `workspaceId` 必填，映射为 body 的 `ZoneId`。
+- `list_workspaces` 复用验票时 `DescribePagesAuthorizedZones` 的结果，每个空间额外透传平台 `Status`（如 `Normal` / `Paused`，后端已把暂停折叠成 `Paused`）；平台没返回状态时不编造该字段。状态非正常时创建项目、部署等操作可能被平台拒绝，客户端应据此提示用户去控制台确认，而不是反复重试。
 - 响应统一 envelope：成功 `{ok: true, requestId, data, warnings}`，失败 `{ok: false, requestId, error: {code, message, retryable, nextAction, details}}`（`isError: true`），同时写入 `structuredContent`。`data` 按规划的 camelCase 输出字段映射；平台只有 `Offset/Limit`，因此不伪造不透明 `cursor`，返回 `nextCursor: null`。
 - `deploy` 用必填小写 `target`（`preview` / `production`，不沿用 SDK 默认 Production）和有类型的 `source`；目前只实现 `source.type = "inline"`，`git` 来源等待 Git 协议就绪。
 - COS 直传由独立的 `prepare_upload` / `complete_upload` 提供，边界见下面的「上传方式」。

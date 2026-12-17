@@ -238,14 +238,14 @@ export function registerTools(server: McpServer, api: MakersApi, options: ToolOp
   server.registerTool(
     "list_workspaces",
     {
-      description: "列出本次授权可以访问的 Makers 工作空间。",
+      description: "列出本次授权可以访问的 Makers 工作空间。status 是平台返回的空间状态（如 Normal / Paused）；暂停或停用的空间不适合继续创建项目或部署。",
       inputSchema: {},
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
     () =>
       run(() => {
         const items = records(options.authorizedZones.Zones)
-          .map((zone) => present({ workspaceId: str(zone.ZoneId), name: str(zone.ZoneName) }))
+          .map((zone) => present({ workspaceId: str(zone.ZoneId), name: str(zone.ZoneName), status: str(zone.Status) }))
           .filter((item) => item.workspaceId && item.name);
         return page(items);
       }),

@@ -44,6 +44,8 @@ export function mockFetch(opts: {
 export const ZONES_PAYLOAD = ZONES;
 export const zonesOf = (value: unknown) =>
   (value as { Data: { Response: { Zones: unknown[] } } }).Data.Response.Zones;
+/** 自定义验票返回的空间列表，用于构造不同状态的空间。 */
+export const zonesPayload = (zones: unknown[]) => ({ Code: 0, Data: { Response: { RequestId: "r", Zones: zones } } });
 
 let id = 0;
 export function mcpRequest(method: string, params: unknown, token: string | null = "mkat_good") {
