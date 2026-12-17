@@ -1,13 +1,13 @@
 import { vi } from "vitest";
 
-/** 国际站：平台 API 在 edgeone.ai 下，部署链接不需要访问参数。 */
+/** 国际站：平台 API 在 edgeone.ai 下。部署链接是否需要访问参数只取决于项目的加速区域，与站点无关。 */
 export const ENV = {
   MAKERS_PUBLIC_URL: "https://mcp.example.com",
   MAKERS_ISSUER: "https://as.example.com",
   MAKERS_API_BASE: "https://api.edgeone.ai/v1",
 };
 
-/** 中国站：平台 API 不在 edgeone.ai 下，默认域名的部署链接需要访问参数。 */
+/** 中国站：平台 API 不在 edgeone.ai 下。 */
 export const CN_ENV = { ...ENV, MAKERS_API_BASE: "https://api.example.cn/v1" };
 
 export type Call = { url: string; init: RequestInit; body: Record<string, unknown> };
@@ -44,6 +44,8 @@ export function mockFetch(opts: {
 export const ZONES_PAYLOAD = ZONES;
 export const zonesOf = (value: unknown) =>
   (value as { Data: { Response: { Zones: unknown[] } } }).Data.Response.Zones;
+/** 自定义验票返回的空间列表，用于构造不同状态的空间。 */
+export const zonesPayload = (zones: unknown[]) => ({ Code: 0, Data: { Response: { RequestId: "r", Zones: zones } } });
 
 let id = 0;
 export function mcpRequest(method: string, params: unknown, token: string | null = "mkat_good") {

@@ -2,10 +2,11 @@ import { MakersApiError, MakersApiUnavailableError, type MakersApi } from "./mak
 
 /**
  * 部署链接的访问参数。
- * 中国站的默认域名要带 eo_token / eo_time 才能打开，否则返回 401；
- * 国际站接口、海外加速区域的项目、建站模式（IsTld = 1）的项目不需要，规则与 CLI 一致。
+ * 加速区域为 global / mainland 的项目，默认域名要带 eo_token / eo_time 才能打开，否则返回 401；
+ * 海外加速区域的项目、建站模式（IsTld = 1）的项目不需要。
+ * 是否需要只取决于项目本身，与接入的是中国站还是国际站无关：
+ * 国际站上选择 global / mainland 加速的项目同样是 401，不能按站点整体跳过签名。
  */
-const INTERNATIONAL_API = /edgeone\.ai/i;
 const OVERSEAS_AREA = "overseas";
 
 export interface AccessHost {
@@ -19,12 +20,8 @@ export function bareHost(value: string | undefined): string {
   return (value ?? "").trim().replace(/^https?:\/\//i, "").split(/[/?#]/)[0] ?? "";
 }
 
-/** 当前接入的站点是否可能需要访问参数（国际站接口一律不需要）。 */
-export const siteNeedsAccessParams = (apiBase: string): boolean => !INTERNATIONAL_API.test(new URL(apiBase).hostname);
-
 /** 这个项目的部署链接是否需要访问参数。 */
-export function needsAccessParams(apiBase: string, project: { isTld?: number; area?: string }): boolean {
-  if (!siteNeedsAccessParams(apiBase)) return false;
+export function needsAccessParams(project: { isTld?: number; area?: string }): boolean {
   if (project.isTld === 1) return false;
   return project.area !== OVERSEAS_AREA;
 }
@@ -32,12 +29,12 @@ export function needsAccessParams(apiBase: string, project: { isTld?: number; ar
 export interface AccessLink {
   /** 可直接打开的完整链接。 */
   url: string;
-  /** 取不到访问参数时的提示；此时 url 不带访问参数，在中国站直接打开可能返回 401。 */
+  /** 取不到访问参数时的提示；此时 url 不带访问参数，直接打开可能返回 401。 */
   warning?: string;
 }
 
 const UNSIGNED_WARNING =
-  "未能取得访问签名，返回的链接不带访问参数，在中国站直接打开可能返回 401。可以在控制台打开该项目，或稍后重新查询部署记录。";
+  "未能取得访问签名，返回的链接不带访问参数，直接打开可能返回 401。可以在控制台打开该项目，或稍后重新查询部署记录。";
 
 /**
  * 解析可直接打开的链接：需要访问参数时向平台申请签名。
@@ -45,7 +42,7 @@ const UNSIGNED_WARNING =
  */
 export async function resolveAccessUrl(api: MakersApi, target: AccessHost): Promise<AccessLink> {
   const unsigned = { url: `https://${target.host}` };
-  if (!needsAccessParams(api.apiBase, target)) return unsigned;
+  if (!needsAccessParams(target)) return unsigned;
   let signed: string | undefined;
   try {
     const response = await api.call("DescribePagesEncipherToken", { Text: target.host });

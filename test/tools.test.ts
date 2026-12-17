@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { handleRequest } from "../src/server.js";
 import { checkUploadPlan, cosPutUrlSigner } from "../src/upload.js";
-import { CN_ENV, ENV, ZONES_PAYLOAD, callTool, mockFetch, ok, project } from "./helpers.js";
+import { CN_ENV, ENV, ZONES_PAYLOAD, callTool, mcpRequest, mockFetch, ok, project, zonesPayload } from "./helpers.js";
 
 type ToolBody = { result: { isError?: boolean; content: { text: string }[]; structuredContent?: Record<string, unknown> } };
 
@@ -27,12 +27,35 @@ describe("工具参数映射", () => {
     const { body, apiCalls } = await invoke("list_workspaces", {});
     expect(apiCalls.map((c) => c.body.Action)).toEqual(["DescribePagesAuthorizedZones"]);
     expect(envelope(body).data).toEqual({
-      items: [{ workspaceId: "zone-a", name: "A" }],
+      items: [{ workspaceId: "zone-a", name: "A", status: "Normal" }],
       nextCursor: null,
       hasMore: false,
     });
     expect(body.result.structuredContent).toMatchObject({ ok: true, warnings: [] });
     expect(body.result.structuredContent!.requestId).toMatch(/^req_/);
+  });
+
+  it("list_workspaces 把停用 / 暂停的空间状态透传给客户端", async () => {
+    const mock = mockFetch({
+      probe: zonesPayload([
+        { ZoneId: "zone-a", ZoneName: "A", Status: "Normal" },
+        { ZoneId: "zone-paused", ZoneName: "Paused", Status: "Paused" },
+        { ZoneId: "zone-forbidden", ZoneName: "Forbidden", Status: "forbidden" },
+      ]),
+    });
+    const res = await handleRequest(callTool("list_workspaces", {}), ENV, { fetch: mock.fetch });
+    expect(res.status).toBe(200);
+    expect(envelope((await res.json()) as ToolBody).data.items).toEqual([
+      { workspaceId: "zone-a", name: "A", status: "Normal" },
+      { workspaceId: "zone-paused", name: "Paused", status: "Paused" },
+      { workspaceId: "zone-forbidden", name: "Forbidden", status: "forbidden" },
+    ]);
+  });
+
+  it("平台没给状态时 list_workspaces 不编造 status，也不丢其它字段", async () => {
+    const mock = mockFetch({ probe: zonesPayload([{ ZoneId: "zone-a", ZoneName: "A" }]) });
+    const res = await handleRequest(callTool("list_workspaces", {}), ENV, { fetch: mock.fetch });
+    expect(envelope((await res.json()) as ToolBody).data.items).toEqual([{ workspaceId: "zone-a", name: "A" }]);
   });
 
   it("workspaceId 映射到 ZoneId", async () => {
@@ -175,7 +198,8 @@ describe("deploy", () => {
     const upload = vi.fn(async () => {});
     const mock = mockFetch({
       probe: ZONES_PAYLOAD,
-      api: { DescribePagesCosTempToken: credentials, CreatePagesDeployment: ok({ DeploymentId: "d9" }), DescribePagesProjects: project() },
+      // 国际站默认的海外加速区域，不涉及访问参数；这里只验证参数映射与上传流程。
+      api: { DescribePagesCosTempToken: credentials, CreatePagesDeployment: ok({ DeploymentId: "d9" }), DescribePagesProjects: project({ Area: "overseas" }) },
     });
     const res = await handleRequest(
       callTool("deploy", {
@@ -353,7 +377,7 @@ describe("COS 直传", () => {
       api: {
         DescribePagesCosTempToken: tempToken,
         CreatePagesDeployment: ok({ DeploymentId: "d-direct" }),
-        DescribePagesProjects: project(),
+        DescribePagesProjects: project({ Area: "overseas" }),
         DescribePagesDeployments: ok({ Deployments: [{ DeploymentId: "d-direct", Env: "Preview", Status: "Pending", PreviewUrl: "https://p1-d-direct.edgeone.cool" }] }),
       },
     });
@@ -498,6 +522,18 @@ describe("COS 直传", () => {
       expect(((await res.json()) as ToolBody).result.isError).toBeFalsy();
       expect(mock.calls.some((c) => "Source" in c.body)).toBe(false);
     });
+
+    it("platform 参数的说明列出各宿主的标签，请求头识别不到的宿主也能自己填", async () => {
+      const mock = mockFetch({ probe: ZONES_PAYLOAD });
+      const res = await handleRequest(mcpRequest("tools/list", {}), ENV, { fetch: mock.fetch });
+      const tools = ((await res.json()) as { result: { tools: { name: string; inputSchema: { properties?: Record<string, { description?: string }> } }[] } }).result.tools;
+      for (const name of ["create_project", "deploy", "complete_upload"]) {
+        const description = tools.find((tool) => tool.name === name)!.inputSchema.properties!.platform!.description!;
+        for (const label of ["mcp-workbuddy", "mcp-doubao", "mcp-claude-code", "mcp-codex", "mcp-cursor", "mcp-codebuddy"]) {
+          expect(description, `${name} 的 platform 说明缺少 ${label}`).toContain(label);
+        }
+      }
+    });
   });
 
   it("complete_upload 读取对象被拒绝时不拦截，照常创建部署并给出提示", async () => {
@@ -538,7 +574,7 @@ describe("COS 直传", () => {
   });
 });
 
-describe("部署链接的访问参数（中国站）", () => {
+describe("部署链接的访问参数", () => {
   const tempToken = ok({
     Bucket: "bucket-1250000000",
     Region: "ap-guangzhou",
@@ -649,11 +685,12 @@ describe("部署链接的访问参数（中国站）", () => {
     expect(envelope((await res.json()) as ToolBody).data).toMatchObject({ deploymentId: "d9", url: "https://p1.edgeone.cool" });
   });
 
-  it("国际站、海外加速区域和建站模式的项目不申请签名", async () => {
+  it("海外加速区域和建站模式的项目不申请签名，中国站和国际站一致", async () => {
     for (const [env, fields] of [
-      [ENV, {}],
       [CN_ENV, { Area: "overseas" }],
+      [ENV, { Area: "overseas" }],
       [CN_ENV, { IsTld: 1 }],
+      [ENV, { IsTld: 1 }],
     ] as const) {
       const mock = mockFetch({
         probe: ZONES_PAYLOAD,
@@ -669,6 +706,51 @@ describe("部署链接的访问参数（中国站）", () => {
       expect(envelope(body).warnings).toEqual([]);
       expect(mock.calls.some((c) => c.body.Action === "DescribePagesEncipherToken")).toBe(false);
     }
+  });
+
+  it.each([
+    ["global", { Area: "global" }],
+    ["mainland", { Area: "mainland" }],
+  ])("国际站 %s 加速区域的项目同样申请签名，否则链接 401", async (_area, fields) => {
+    const mock = mockFetch({
+      probe: ZONES_PAYLOAD,
+      api: {
+        DescribePagesCosTempToken: tempToken,
+        CreatePagesDeployment: ok({ DeploymentId: "d-intl" }),
+        DescribePagesProjects: project(fields),
+        DescribePagesEncipherToken: encipher,
+      },
+    });
+    const res = await handleRequest(callTool("deploy", { workspaceId: "zone-a", projectId: "p1", target: "production", source: inline }), ENV, {
+      fetch: mock.fetch,
+      upload: async () => {},
+    });
+    const body = (await res.json()) as ToolBody;
+    expect(body.result.isError).toBeFalsy();
+    expect(envelope(body).data).toMatchObject({ deploymentId: "d-intl", url: SIGNED });
+    expect(envelope(body).warnings).toEqual([]);
+    expect(encipherTexts(mock)).toEqual(["p1.edgeone.cool"]);
+  });
+
+  it("国际站申请签名失败时部署仍然成功，只附带提示", async () => {
+    const mock = mockFetch({
+      probe: ZONES_PAYLOAD,
+      api: {
+        DescribePagesCosTempToken: tempToken,
+        CreatePagesDeployment: ok({ DeploymentId: "d-intl" }),
+        DescribePagesProjects: project(),
+        DescribePagesEncipherToken: new Response("", { status: 502 }),
+      },
+    });
+    const res = await handleRequest(callTool("deploy", { workspaceId: "zone-a", projectId: "p1", target: "production", source: inline }), ENV, {
+      fetch: mock.fetch,
+      upload: async () => {},
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as ToolBody;
+    expect(body.result.isError).toBeFalsy();
+    expect(envelope(body).data).toMatchObject({ deploymentId: "d-intl", url: "https://p1.edgeone.cool" });
+    expect(envelope(body).warnings).toHaveLength(1);
   });
 
   it("list_deployments 给已就绪的部署补上访问参数，生产环境统一用项目域名", async () => {
@@ -719,13 +801,33 @@ describe("部署链接的访问参数（中国站）", () => {
     expect(encipherTexts(mock)).toEqual([]);
   });
 
-  it("国际站的 list_deployments 不查项目，也不申请签名", async () => {
+  it.each([
+    ["海外加速区域", project({ Area: "overseas", PresetDomain: "p1.edgeone.app" })],
+    ["项目查询返回业务错误", { Code: 0, Data: { Response: { RequestId: "r13", Error: { Code: "InvalidParameter", Message: "no permission" } } } }],
+  ])("国际站%s的项目：list_deployments 查项目但不申请签名", async (_label, describeProjects) => {
     const mock = mockFetch({
       probe: ZONES_PAYLOAD,
-      api: { DescribePagesDeployments: ok({ Deployments: [{ DeploymentId: "D1", Env: "Production", Status: "Success", PreviewUrl: "https://p1-d1.edgeone.dev" }] }) },
+      api: {
+        DescribePagesProjects: describeProjects,
+        DescribePagesDeployments: ok({ Deployments: [{ DeploymentId: "D1", Env: "Production", Status: "Success", PreviewUrl: "https://p1-d1.edgeone.dev" }] }),
+      },
     });
     const res = await handleRequest(callTool("list_deployments", { workspaceId: "zone-a", projectId: "p1" }), ENV, { fetch: mock.fetch });
     expect(envelope((await res.json()) as ToolBody).data.items[0]).toMatchObject({ deploymentId: "D1", previewUrl: "https://p1-d1.edgeone.dev" });
-    expect(actions(mock)).toEqual(["DescribePagesDeployments"]);
+    expect(encipherTexts(mock)).toEqual([]);
+  });
+
+  it("国际站 global 加速区域的项目：list_deployments 给已就绪的部署补上访问参数", async () => {
+    const mock = mockFetch({
+      probe: ZONES_PAYLOAD,
+      api: {
+        DescribePagesProjects: project({ PresetDomain: "p1.edgeone.cool" }),
+        DescribePagesDeployments: ok({ Deployments: [{ DeploymentId: "D1", Env: "Production", Status: "Success", PreviewUrl: "https://p1-d1.edgeone.cool" }] }),
+        DescribePagesEncipherToken: encipher,
+      },
+    });
+    const res = await handleRequest(callTool("list_deployments", { workspaceId: "zone-a", projectId: "p1" }), ENV, { fetch: mock.fetch });
+    expect(envelope((await res.json()) as ToolBody).data.items[0]).toMatchObject({ deploymentId: "D1", previewUrl: SIGNED });
+    expect(encipherTexts(mock)).toEqual(["p1.edgeone.cool"]);
   });
 });

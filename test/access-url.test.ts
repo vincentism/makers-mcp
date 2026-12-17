@@ -1,23 +1,19 @@
 import { describe, expect, it } from "vitest";
 
-import { bareHost, needsAccessParams, siteNeedsAccessParams } from "../src/access-url.js";
-
-const INTL = "https://pages-api.edgeone.ai/v1";
-const CN = "https://pages-api.cloud.tencent.com/v1";
+import { bareHost, needsAccessParams } from "../src/access-url.js";
 
 describe("部署链接的访问参数", () => {
-  it("只有中国站接口需要访问参数", () => {
-    expect(siteNeedsAccessParams(INTL)).toBe(false);
-    expect(siteNeedsAccessParams(CN)).toBe(true);
+  it("是否需要访问参数只取决于项目的加速区域，与接入中国站还是国际站无关", () => {
+    expect(needsAccessParams({ area: "global" })).toBe(true);
+    expect(needsAccessParams({ area: "mainland" })).toBe(true);
+    expect(needsAccessParams({ area: "overseas" })).toBe(false);
   });
 
-  it("海外加速区域和建站模式的项目不需要", () => {
-    expect(needsAccessParams(CN, { area: "global" })).toBe(true);
-    expect(needsAccessParams(CN, { area: "mainland" })).toBe(true);
-    expect(needsAccessParams(CN, { area: "overseas" })).toBe(false);
-    expect(needsAccessParams(CN, { isTld: 1 })).toBe(false);
-    expect(needsAccessParams(CN, { isTld: 0 })).toBe(true);
-    expect(needsAccessParams(INTL, { area: "global" })).toBe(false);
+  it("拿不到加速区域的项目按需要处理；建站模式不需要", () => {
+    expect(needsAccessParams({})).toBe(true);
+    expect(needsAccessParams({ isTld: 1 })).toBe(false);
+    expect(needsAccessParams({ isTld: 0 })).toBe(true);
+    expect(needsAccessParams({ isTld: 1, area: "global" })).toBe(false);
   });
 
   it("签名接口只接受不带协议的域名", () => {
