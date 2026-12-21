@@ -34,11 +34,11 @@ src/
   makers-api.ts    调 /v1 的封装：解析三种响应形态，区分 token 失效 / 平台不可用 / 业务错误
   deploy.ts        直传部署：打 zip → COS 临时密钥上传 → CreatePagesDeployment
   auth.ts          PRM、WWW-Authenticate、Bearer 解析
-  config.ts        环境变量
+  config.ts        环境变量与正式站点的展示信息
   node-handler.ts  Express 请求/响应与 Web 标准 handleRequest 的薄适配
   dev-server.ts    本地启动同一个 Express 框架入口
 cloud-functions/   [[default]].ts 默认导出 Express，根路径和所有子路径统一接管
-public/            静态产物目录（edgeone.json 的 outputDirectory），只放一个说明文件
+public/            静态产物目录，包含说明文件和官网图标 icons/makers.png
 test/              单元测试（mock fetch，不连外部服务）
 scripts/
   e2e.ts / e2e-multizone.ts / e2e-lib.ts   真实测试环境的端到端脚本，需要人在浏览器点"允许"
@@ -72,6 +72,19 @@ MCP Inspector 或客户端连接 `MAKERS_PUBLIC_URL` 的完整路径：当前默
 | `MAKERS_PUBLIC_URL` | 本服务的对外地址，同时是 OAuth `resource` 标识；带路径时（如 `https://x.com/mcp`）只有该路径接 MCP 请求。从其他域名（如项目的平台默认域名 `*.edgeone.dev`）进来的请求一律 308 到这个地址，按边缘写入的 `eo-pages-host` 判断 |
 | `MAKERS_ISSUER` | 授权服务器 issuer。国际站测试 `https://test-api.edgeone.ai`，正式 `https://pages-api.edgeone.ai` |
 | `MAKERS_API_BASE` | `pages-api /v1` 地址，如 `https://test-api.edgeone.ai/v1` |
+
+## 正式站点的名称与图标
+
+服务按 `MAKERS_PUBLIC_URL` 的源选择官网。其他域名（包括本地开发地址）沿用原有响应。
+
+| MCP 地址 | `serverInfo.websiteUrl` |
+| --- | --- |
+| `https://makers-mcp.edgeone.link` | [国内站](https://makers.edgeone.link) |
+| `https://makers-mcp.edgeone.ai` | [国际站](https://pages.edgeone.ai) |
+
+两站的 MCP 初始化响应 `serverInfo.title` 和 OAuth 受保护资源元数据 `resource_name` 均为 `EdgeOne Makers`。`serverInfo.icons[0].src` 与 `logo_uri` 使用各自 MCP 域名下的 `/icons/makers.png`，沿用[官网原图](https://pages.edgeone.ai/128.png)（128 × 128 PNG，M 形镂空）。
+
+构建后检查 `.edgeone/assets/icons/makers.png`，并确认 `.edgeone/routes.json` 中 `filesystem` 排在 `api-node` 前面。发布后，无凭据访问两站的图标均应返回 `200 image/png`。独立运行云函数入口时不提供静态目录。
 
 ## 工具
 
@@ -171,7 +184,7 @@ npm run e2e:multizone   # 多空间与重新授权收窄（需要 E2E_ZONE_A 等
 
 这些不在本仓库，但决定本服务能不能上正式：
 
-- 确定正式域名（国内站、国际站各一个，各自指向本站 issuer）和正式部署账号；
+- 核对两站的部署账号以及各自的正式域名和 issuer 配置；
 - ef-api 正式 `resources` 加上本服务的正式地址，否则客户端会收到 `invalid_target`；
 - `pages-api.*` 前的 WAF 放行 `/oauth/*`、`/.well-known/oauth-authorization-server`（现在返回 567）；
 - 控制台域名转发 `/api/makers-oauth/*` 到 cgi，同意页才能点"允许"；
