@@ -4,6 +4,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { PRM_PATH, bearerToken, protectedResourceMetadata, unauthorized, type FetchFn } from "./auth.js";
 import { loadConfig, type Env } from "./config.js";
 import type { Uploader } from "./deploy.js";
+import { registerGuidanceResources } from "./guidance.js";
 import { MakersApi, MakersApiUnavailableError, TokenRejectedError } from "./makers-api.js";
 import { registerTools } from "./tools.js";
 import { resolveDeploymentSource } from "./source.js";
@@ -123,7 +124,10 @@ async function route(request: Request, env: Env, deps: Dependencies): Promise<Re
     ...(deps.upload ? { upload: deps.upload } : {}),
     ...(deps.signer ? { signer: deps.signer } : {}),
     ...(deps.head ? { head: deps.head } : {}),
+    docsApiBase: config.docsApiBase,
+    fetch: fetchFn,
   });
+  registerGuidanceResources(server);
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     // 整个结果算完再返回，这样工具里遇到 token 被拒时还能把整次响应改成 401。

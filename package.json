@@ -8,6 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "build:guidance": "tsx scripts/build-guidance.ts",
     "dev:standalone": "tsx --env-file-if-exists=.env src/dev-server.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
