@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 
 import { PRM_PATH, bearerToken, protectedResourceMetadata, unauthorized, type FetchFn } from "./auth.js";
-import { loadConfig, type Env } from "./config.js";
+import { loadConfig, makersSite, type Env } from "./config.js";
 import type { Uploader } from "./deploy.js";
 import { registerGuidanceResources } from "./guidance.js";
 import { MakersApi, MakersApiUnavailableError, TokenRejectedError } from "./makers-api.js";
@@ -118,7 +118,16 @@ async function route(request: Request, env: Env, deps: Dependencies): Promise<Re
     return json({ error: "access_denied", error_description: message }, 403);
   }
 
-  const server = new McpServer({ name: "edgeone-makers", version: "0.1.0" });
+  const site = makersSite(config);
+  const server = new McpServer({
+    name: "edgeone-makers",
+    version: "0.1.0",
+    ...(site && {
+      title: site.title,
+      websiteUrl: site.websiteUrl,
+      icons: [{ src: site.logoUri, mimeType: "image/png", sizes: ["128x128"] }],
+    }),
+  });
   registerTools(server, api, {
     authorizedZones,
     ...(deps.upload ? { upload: deps.upload } : {}),

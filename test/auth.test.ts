@@ -1,7 +1,8 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { handleRequest } from "../src/server.js";
-import { ENV, ZONES_PAYLOAD, callTool, mcpRequest, mockFetch } from "./helpers.js";
+import { CN_ENV, ENV, ZONES_PAYLOAD, callTool, mcpRequest, mockFetch } from "./helpers.js";
 
 const PRM_URL = "https://mcp.example.com/.well-known/oauth-protected-resource";
 
@@ -9,6 +10,64 @@ const toolNames = async (response: Response) => {
   const body = (await response.json()) as { result: { tools: { name: string }[] } };
   return body.result.tools.map((t) => t.name);
 };
+
+describe("MCP 和 OAuth 站点信息", () => {
+  const initialize = () => {
+    const protocolVersion = "2025-11-25";
+    const req = mcpRequest("initialize", { protocolVersion, capabilities: {}, clientInfo: { name: "test", version: "1" } });
+    req.headers.set("Mcp-Protocol-Version", protocolVersion);
+    return req;
+  };
+
+  it.each([
+    ["https://makers-mcp.edgeone.link", "https://makers.edgeone.link", CN_ENV],
+    ["https://makers-mcp.edgeone.ai", "https://pages.edgeone.ai", ENV],
+  ])("%s 使用本站官网，OAuth 和 MCP 共用同源图标", async (resource, websiteUrl, base) => {
+    const env = { ...base, MAKERS_PUBLIC_URL: `${resource}/` };
+    const { fetch, calls } = mockFetch({});
+    const logo = `${resource}/icons/makers.png`;
+    const metadata = await handleRequest(new Request(`${resource}/.well-known/oauth-protected-resource`), env, { fetch });
+    expect(metadata.status).toBe(200);
+    expect(await metadata.json()).toMatchObject({
+      resource,
+      resource_name: "EdgeOne Makers",
+      logo_uri: logo,
+      authorization_servers: [env.MAKERS_ISSUER],
+    });
+    expect(calls).toHaveLength(0);
+
+    const response = await handleRequest(initialize(), env, { fetch });
+    expect(response.status).toBe(200);
+    expect((await response.json()).result.serverInfo).toEqual({
+      name: "edgeone-makers",
+      version: "0.1.0",
+      title: "EdgeOne Makers",
+      websiteUrl,
+      icons: [{ src: logo, mimeType: "image/png", sizes: ["128x128"] }],
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe(env.MAKERS_API_BASE);
+  });
+
+  it.each(["http://localhost:8088", "https://makers-mcp.edgeone.ai.example.org"])("%s 保留原有站点信息", async resource => {
+    const env = { ...ENV, MAKERS_PUBLIC_URL: resource };
+    const { fetch } = mockFetch({});
+    const metadata = await handleRequest(new Request(`${resource}/.well-known/oauth-protected-resource`), env, { fetch });
+    const body = await metadata.json();
+    expect(body.resource).toBe(resource);
+    expect(body).not.toHaveProperty("resource_name");
+    expect(body).not.toHaveProperty("logo_uri");
+    const response = await handleRequest(initialize(), env, { fetch });
+    expect((await response.json()).result.serverInfo).toEqual({ name: "edgeone-makers", version: "0.1.0" });
+  });
+
+  it("公开的 Makers 图标为带透明通道的 128 × 128 PNG", () => {
+    const png = readFileSync(new URL("../public/icons/makers.png", import.meta.url));
+    expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([128, 128]);
+    expect(png[25]).toBe(6); // RGBA
+  });
+});
 
 describe("受保护资源元数据", () => {
   it("根路径和带后缀的变体都返回 PRM", async () => {

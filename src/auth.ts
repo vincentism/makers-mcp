@@ -1,4 +1,4 @@
-import type { Config } from "./config.js";
+import { makersSite, type Config } from "./config.js";
 
 export type FetchFn = typeof fetch;
 
@@ -6,8 +6,10 @@ export const PRM_PATH = "/.well-known/oauth-protected-resource";
 
 /** RFC 9728 受保护资源元数据。 */
 export function protectedResourceMetadata(config: Config) {
+  const site = makersSite(config);
   return {
     resource: config.publicUrl,
+    ...(site && { resource_name: site.title, logo_uri: site.logoUri }),
     authorization_servers: [config.issuer],
     scopes_supported: ["workspaces"],
     bearer_methods_supported: ["header"],
