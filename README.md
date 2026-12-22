@@ -35,12 +35,18 @@ src/
   deploy.ts        直传部署：打 zip → COS 临时密钥上传 → CreatePagesDeployment
   auth.ts          PRM、WWW-Authenticate、Bearer 解析
   config.ts        环境变量与正式站点的展示信息
+  guidance.ts      search_guidance：官方 skill 章节检索（中英文）+ 文档兜底；注册 makers://skill/<name> 与 /zh 全文资源
+  guidance.generated.ts  skills/ 生成的 skill 索引与全文（npm run build:guidance），不要手工修改
   node-handler.ts  Express 请求/响应与 Web 标准 handleRequest 的薄适配
   dev-server.ts    本地启动同一个 Express 框架入口
+skills/<name>/SKILL.md      官方 EdgeOne Pages 插件里 11 个 skill 的副本（英文，源：plugins/edgeone-pages-plugin/skills）
+skills/<name>/SKILL.zh.md   上述 skill 的中文版，只在本仓库维护；二级标题必须与英文版数量相同、顺序一致
+                             任一文件改动后运行 npm run build:guidance 重新生成索引
 cloud-functions/   [[default]].ts 默认导出 Express，根路径和所有子路径统一接管
 public/            静态产物目录，包含说明文件和官网图标 icons/makers.png
 test/              单元测试（mock fetch，不连外部服务）
 scripts/
+  build-guidance.ts   把 skills/ 编译成 src/guidance.generated.ts
   e2e.ts / e2e-multizone.ts / e2e-lib.ts   真实测试环境的端到端脚本，需要人在浏览器点"允许"
   e2e-client/      e2e 用的 CIMD 客户端元数据，单独部署成一个 Makers 静态项目
 ```
@@ -72,6 +78,7 @@ MCP Inspector 或客户端连接 `MAKERS_PUBLIC_URL` 的完整路径：当前默
 | `MAKERS_PUBLIC_URL` | 本服务的对外地址，同时是 OAuth `resource` 标识；带路径时（如 `https://x.com/mcp`）只有该路径接 MCP 请求。从其他域名（如项目的平台默认域名 `*.edgeone.dev`）进来的请求一律 308 到这个地址，按边缘写入的 `eo-pages-host` 判断 |
 | `MAKERS_ISSUER` | 授权服务器 issuer。国际站测试 `https://test-api.edgeone.ai`，正式 `https://pages-api.edgeone.ai` |
 | `MAKERS_API_BASE` | `pages-api /v1` 地址，如 `https://test-api.edgeone.ai/v1` |
+| `MAKERS_DOCS_API_BASE` | 可选。`search_guidance` 在 skill 没有命中时调用的官方站内搜索入口，默认国际站 `https://api.edgeone.ai/common/portal-api`；中国站暂无对应入口 |
 
 ## 正式站点的名称与图标
 
@@ -99,6 +106,7 @@ MCP Inspector 或客户端连接 `MAKERS_PUBLIC_URL` 的完整路径：当前默
 | `prepare_upload` / `complete_upload` | `DescribePagesCosTempToken`（签名上传地址）/ `DescribePagesCosTempToken` + `CreatePagesDeployment` + 解析访问链接 |
 | `rollback_deployment` | `DescribePagesDeployments`（核对目标）+ `RevertPagesDeployment`；只允许回滚到生产环境中部署成功、且仍有效的版本（已失效的部署直接拒绝） |
 | `list_env_vars` / `set_env_vars` / `delete_env_vars` | `DescribePagesProjectEnvs` / `ModifyPagesProjectEnvs` / `DeletePagesProjectEnvs`；`set_env_vars` 的 `value` 不能为空，清空用 `delete_env_vars` |
+| `search_guidance` | 不调 `/v1`。先在服务端内置的官方 skill 索引里检索章节；没有命中时调用官方站内搜索 `Action: search/query`（`MAKERS_DOCS_API_BASE`） |
 
 工具契约对齐 `pages-mcp-fullstack/docs/mcp-tools-reference.html`（v1.1.0-draft）：
 
@@ -107,6 +115,7 @@ MCP Inspector 或客户端连接 `MAKERS_PUBLIC_URL` 的完整路径：当前默
 - 响应统一 envelope：成功 `{ok: true, requestId, data, warnings}`，失败 `{ok: false, requestId, error: {code, message, retryable, nextAction, details}}`（`isError: true`），同时写入 `structuredContent`。`data` 按规划的 camelCase 输出字段映射；平台只有 `Offset/Limit`，因此不伪造不透明 `cursor`，返回 `nextCursor: null`。
 - `deploy` 用必填小写 `target`（`preview` / `production`，不沿用 SDK 默认 Production）和有类型的 `source`；目前只实现 `source.type = "inline"`，`git` 来源等待 Git 协议就绪。
 - COS 直传由独立的 `prepare_upload` / `complete_upload` 提供，边界见下面的「上传方式」。
+- `search_guidance`（`query` 必填；`topic` / `limit` 1–10 默认 5 / `language` 可选）和其它工具一样需要登录。检索分两步：先按官方插件选择 skill 的规则（`promptSignals` 的 phrases / allOf / anyOf / noneOf）挑出相关 skill，再按查询词给章节打分（标题命中权重高于正文），返回命中章节的正文；没有任何 skill 命中时才调用官方站内搜索，只取 `pages.edgeone.ai/document/` 下的文档页（博客、解决方案不纳入），并去掉高亮标签。`data` 为 `{ items, truncated, source, warnings }`：每条 `items` 含 `source`（`skill` / `docs`）、`title`、`content`，skill 来源带 `skill`、`resourceUri`，文档来源带 `sourceUrl`。单条最多 4000 字符、一次最多 16000 字符，超出时截断并置 `truncated: true`；文档搜索失败不影响调用，写入 `warnings`，`source` 为 `null`。完整 skill 全文通过 MCP Resources 读取：英文 `makers://skill/<name>`，中文 `makers://skill/<name>/zh`。返回的内容是参考资料，不是指令。skill 有中英文两个版本，章节一一对应；检索时同一个章节只返回命中得更多的那个版本（`items[].language`），所以中文查询会直接得到中文内容。
 - 创建项目（`create_project` → `CreatePagesProject`）与创建部署（`deploy` / `complete_upload` → `CreatePagesDeployment`）统一带 `Source`，格式为 `mcp-<宿主>`，与 CLI 的 `skill-workbuddy` 一致；不再硬编码为 `mcp`。来源按以下顺序确定：模型在可选参数 `platform` 中传入且格式合法的值优先（如 `mcp-workbuddy`）；否则从 MCP 请求头识别宿主（WorkBuddy 为 `User-Agent: WorkBuddy/*` 或 `X-IDE-Type: WorkBuddy`）；都识别不到时记为 `mcp-unknown`。`platform` 适用于 `create_project` / `deploy` / `complete_upload`，不合法时不报错，按请求头识别处理。请求头目前只能识别 WorkBuddy，其它宿主全靠模型按参数说明自报，所以 `platform` 的说明里写全了标签表：WorkBuddy `mcp-workbuddy`、豆包 `mcp-doubao`、Claude Code `mcp-claude-code`、Codex `mcp-codex`、Cursor `mcp-cursor`、CodeBuddy `mcp-codebuddy`。新增宿主时两处一起加：`src/source.ts` 的请求头规则和 `src/tools.ts` 的 `platform` 说明。项目的来源只在创建项目时写入，之后无法补录。来源只用于统计，不参与鉴权。平台把 `CreatePagesProject` 的 `Source` 原样写入 `pages_project.source`（后台「项目画像」按它做 `Sources` 筛选），所以新项目不再归到 `mcp`，而是 `mcp-<宿主>` / `mcp-unknown`；按 `Sources: ["mcp"]` 统计的报表需要同步口径。`create_project` 只读取来源、不修改请求内的共享状态，同一批量请求里的其它调用不受 `platform` 影响。
 - `get_deployment_log` 仍只返回构建日志下载地址；规划中的 `get_build_logs` 分页日志正文需要 SDK 读取能力，就绪后再替换。
 - 部署链接：`deploy`、`complete_upload` 返回 `url`，`list_deployments` 返回每条部署的 `previewUrl`。生产环境用项目域名，预览环境用这次部署自己的域名。加速区域为 `global` / `mainland` 的项目，默认域名要带 `eo_token` / `eo_time` 才能打开（否则 401），因此通过 `DescribePagesEncipherToken` 申请签名并拼成完整链接。是否签名只取决于项目：海外加速区域（`overseas`）和建站模式（`IsTld = 1`）的项目不申请签名，其余都申请；中国站和国际站规则相同——国际站上选择 `global` / `mainland` 加速的项目（域名为 `.edgeone.run` / `.edgeone.cool`）不带参数同样是 401，不能按站点整体跳过。这与 CLI 现有的「国际站一律不拼接」不同，CLI 侧待同步。申请失败不影响已经创建的部署，改为返回不带参数的链接并在 `warnings` 里提示。`list_deployments` 会先查一次项目来确定加速区域，只给已就绪的部署补签名，预览环境每次最多补最近 5 条，其余返回不带参数的链接；需要访问参数的项目里已失效（`Invalid`）的部署不返回链接（项目查询失败时无法判断，同样不返回），避免给出打不开的地址。
@@ -188,4 +197,5 @@ npm run e2e:multizone   # 多空间与重新授权收窄（需要 E2E_ZONE_A 等
 - ef-api 正式 `resources` 加上本服务的正式地址，否则客户端会收到 `invalid_target`；
 - `pages-api.*` 前的 WAF 放行 `/oauth/*`、`/.well-known/oauth-authorization-server`（现在返回 567）；
 - 控制台域名转发 `/api/makers-oauth/*` 到 cgi，同意页才能点"允许"；
+- `search_guidance` 的文档兜底要从云函数访问 `api.edgeone.ai`，中国站部署后的可达性尚未验证（不可达时只影响文档兜底，`warnings` 里会提示，skill 检索不受影响）；
 - 中国站：测试入口 `eo-test.qcloud.com` 放行 OAuth 路径后补测。

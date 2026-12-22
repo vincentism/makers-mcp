@@ -6,9 +6,14 @@ export interface Config {
   issuer: string;
   /** 平台 API 地址，例如 https://pages-api.edgeone.ai/v1 */
   apiBase: string;
+  /** search_guidance 文档兜底的站内搜索入口；不配置时用国际站入口。 */
+  docsApiBase: string;
 }
 
 export type Env = Record<string, string | undefined>;
+
+/** 国际站站内搜索入口；中国站没有对应的文档入口，暂不提供。 */
+export const DEFAULT_DOCS_API_BASE = "https://api.edgeone.ai/common/portal-api";
 
 const websites = new Map([
   ["https://makers-mcp.edgeone.link", "https://makers.edgeone.link"],
@@ -40,5 +45,6 @@ export function loadConfig(env: Env): Config {
     publicUrl: trimSlash(read("MAKERS_PUBLIC_URL")),
     issuer: trimSlash(read("MAKERS_ISSUER")),
     apiBase: read("MAKERS_API_BASE"),
+    docsApiBase: env.MAKERS_DOCS_API_BASE?.trim() ? trimSlash(env.MAKERS_DOCS_API_BASE!.trim()) : DEFAULT_DOCS_API_BASE,
   };
 }
