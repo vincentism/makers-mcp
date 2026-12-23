@@ -1,7 +1,7 @@
 ---
 name: troubleshooting
-description: "EdgeOne Pages — troubleshooting guidance"
-summary: "EdgeOne Pages troubleshooting"
+description: "EdgeOne Makers — troubleshooting guidance"
+summary: "EdgeOne Makers troubleshooting"
 metadata:
   priority: 5
   pathPatterns: []
@@ -30,17 +30,23 @@ metadata:
 ---
 # Debugging & Troubleshooting
 
-## Authentication, workspaces and project targets
+## Verifying a Deployment
 
-Use [command-reference.md](../edgeone-cli/SKILL.md) for the CLI >= 1.7.0 capability checks and single authentication/association flow. A global workspace switch does not change `.edgeone/project.json`; `edgeone.json` is configuration. On `selection_required`, keep the original session/directory after reconnect. Connector auto still needs business target confirmation. A `whoami --json` verification error is not logout: do not automatically relogin, read private caches or replace credentials. Project-scope `partial_success` requires inspecting/reconfirming the association, not deployment or automatic creation retry. Report conflict, missing project, lookup failure and cancellation distinctly.
+This MCP has no local dev server, so verify every change on a deployed preview URL.
+
+1. Deploy with `target: "preview"` and open the `url` returned by `deploy`.
+2. If a path returns `404`, confirm the deployment is ready with `list_deployments`, then check that the file path matches the route (`cloud-functions/api/data.js` serves `/api/data`).
+3. If the build fails, read the log address returned by `get_deployment_log`.
+4. A `401` on a default `*.edgeone.run` or `*.edgeone.cool` domain means the link needs access parameters. Use the `url` / `previewUrl` returned by this MCP, which already include them, or a custom domain bound to the project.
+5. For runtime errors inside a function, this MCP does not return runtime logs yet; check them in the EdgeOne Makers console.
 
 ## General Issues
 
 | Issue | Solution |
 |-------|----------|
 | Function not found / 404 | Check file location matches expected route path under `cloud-functions/` |
-| Env vars not available | Verify the original target; pull env only after local-overwrite consent, then restart dev server |
-| Hot reload not working | Check you're using `edgeone pages dev`, not a custom dev server |
+| Env vars not available | Check them with `list_env_vars`, set them with `set_env_vars`, then deploy again — functions read variables through `context.env` |
+| Change not visible after editing files | Every change needs a new `deploy` call; there is no hot reload |
 | Middleware runs on static assets | Add `config.matcher` to limit middleware to specific paths |
 
 ## Edge Functions
@@ -56,11 +62,11 @@ Use [command-reference.md](../edgeone-cli/SKILL.md) for the CLI >= 1.7.0 capabil
 
 | Issue | Solution |
 |-------|----------|
-| KV returns `undefined` | Verify owning project/workspace and KV binding; follow the shared explicit link flow only if needed and authorized |
+| KV returns `undefined` | Check that the namespace is bound to this project in the console and that the key exists |
 | `ReferenceError: my_kv is not defined` | KV not enabled or namespace not bound — enable KV in the console, create namespace, and bind to project |
 | Accessing `context.env.KV` returns `undefined` | KV is a **global variable**, not on `context.env` — use `my_kv.get(...)` directly |
 | KV `get()` returns a Promise | Missing `await` — always `await` KV operations |
-| KV not working in Cloud Functions | KV is only available in Edge Functions — use an external database for Cloud Functions |
+| KV not working in Cloud Functions | KV is only available in Edge Functions — use EdgeOne Makers PostgreSQL (the `makers-database` Skill) or an external database in Cloud Functions |
 
 ## Cloud Functions — Node.js
 

@@ -1,7 +1,7 @@
 ---
 name: node-functions
-description: "EdgeOne Pages — node functions guidance"
-summary: "EdgeOne Pages node functions"
+description: "EdgeOne Makers — Node.js cloud functions guidance"
+summary: "EdgeOne Makers Node.js cloud functions"
 metadata:
   priority: 6
   pathPatterns: []
@@ -29,11 +29,11 @@ metadata:
 ---
 # Node.js Functions
 
-位于 `cloud-functions/` 下的 Node.js v20.x 运行时函数。完整支持 npm 生态。适合复杂的后端逻辑、数据库访问、Express/Koa 框架以及 WebSocket。
+`cloud-functions/` 下的 Node.js v20.x 运行时函数。完整支持 npm 生态。适合复杂的后端逻辑、数据库访问、Express/Koa 框架以及 WebSocket。
 
-> **运行时：** Node.js v20.x —— 支持 ES 模块、完整 npm 生态和 WebSocket。
+> **运行时：** Node.js v20.x — 支持 ES modules、完整 npm 生态和 WebSocket。
 
-## 基础函数
+## 基本函数
 
 文件：`cloud-functions/api/data.js`
 
@@ -52,7 +52,7 @@ export async function onRequestPost(context) {
 }
 ```
 
-访问：`GET /api/data`、`POST /api/data`
+访问方式：`GET /api/data`、`POST /api/data`
 
 ## Handler 方法
 
@@ -67,7 +67,7 @@ export async function onRequestPost(context) {
 | `onRequestHead(context)` | HEAD |
 | `onRequestOptions(context)` | OPTIONS |
 
-所有 handler 返回 `Response | Promise<Response>`。
+所有 handler 都返回 `Response | Promise<Response>`。
 
 ## EventContext 对象
 
@@ -77,7 +77,7 @@ export function onRequest(context) {
     uuid,       // EO-LOG-UUID unique request identifier
     request,    // Standard Request object
     params,     // Dynamic route params, e.g. { id: "123" }
-    env,        // Environment variables from Pages console
+    env,        // Environment variables from Makers console
     clientIp,   // Client IP address
     server,     // { region: string, requestId: string }
     geo,        // Client geolocation info
@@ -90,23 +90,21 @@ export function onRequest(context) {
 ## 使用 npm 包
 
 ```javascript
-// cloud-functions/api/data.js
-import mysql from 'mysql2/promise';
+// cloud-functions/api/notes.js
+import { createClient } from '@edgeone/makers-pg';
 
 export async function onRequestGet(context) {
-  const connection = await mysql.createConnection({
-    host: context.env.DB_HOST,
-    user: context.env.DB_USER,
-    password: context.env.DB_PASSWORD,
-    database: context.env.DB_NAME,
-  });
+  // MY_PG_* are injected by the project's PostgreSQL binding (makers-database Skill)
+  const db = createClient(context.env.MY_PG_URL, context.env.MY_PG_SECRET_KEY);
 
-  const [rows] = await connection.execute('SELECT * FROM users LIMIT 10');
-  await connection.end();
+  const { data, error } = await db.from('notes').select('id, body').limit(10);
+  if (error) return Response.json({ error: error.message }, { status: 500 });
 
-  return Response.json({ users: rows });
+  return Response.json({ notes: data });
 }
 ```
+
+这是 EdgeOne Makers PostgreSQL，即平台托管的数据库：没有连接池，也没有 `postgres://` 连接字符串，只有一个 HTTPS Data API。必须先把数据库绑定到项目并重新部署，这些变量才会存在。外部 MySQL 的用法相同，只是使用它自己的驱动 —— `mysql2/promise`，配合 `context.env.DB_HOST`、`DB_USER`、`DB_PASSWORD` 和 `DB_NAME`。
 
 ⚠️ 请在项目根目录的 `package.json` 中安装依赖 —— 平台会自动构建它们。
 
@@ -148,7 +146,7 @@ export default app;
 **Express/Koa 的关键规则：**
 - 框架的所有路由都放在**一个函数文件**中，使用 `[[...]]` 命名模式（例如 `[[default]].js`）
 - 必须 `export default app` —— 不要调用 `app.listen()` 或启动 HTTP 服务器
-- 无需设置端口监听 —— 平台会处理
+- 无需设置端口监听 —— 由平台处理
 
 ## 集成 Koa
 
@@ -184,7 +182,7 @@ export default app;
 ```
 cloud-functions/
 ├── index.js
-├── hello-pages.js
+├── hello-makers.js
 ├── api/
 │   ├── users/
 │   │   ├── list.js
@@ -198,14 +196,14 @@ cloud-functions/
 | 文件路径 | 路由 |
 |-----------|-------|
 | `cloud-functions/index.js` | `example.com/` |
-| `cloud-functions/hello-pages.js` | `example.com/hello-pages` |
+| `cloud-functions/hello-makers.js` | `example.com/hello-makers` |
 | `cloud-functions/api/users/list.js` | `example.com/api/users/list` |
 | `cloud-functions/api/users/[id].js` | `example.com/api/users/:id` |
 | `cloud-functions/api/[[default]].js` | `example.com/api/*`（兜底） |
 
 > **注意：**
-> - 末尾斜杠 `/` 可选：`/hello-pages` 和 `/hello-pages/` 都会路由到 `cloud-functions/hello-pages.js`
-> - 如果 Node.js 路由与静态资源路由冲突，静态资源优先
+> - 末尾斜杠 `/` 是可选的：`/hello-makers` 和 `/hello-makers/` 都会路由到 `cloud-functions/hello-makers.js`
+> - 如果 Node.js 路由与静态资源路由冲突，以静态资源优先
 > - 路由区分大小写
 
 ### Express/Koa 框架路由
@@ -216,9 +214,9 @@ cloud-functions/
     └── [[default]].js    # Express/Koa entry file, all routes inside
 ```
 
-- 所有路由集中在**一个函数文件**中，使用 `[[...]]` 命名
+- 所有路由集中在**一个函数文件**中，采用 `[[...]]` 命名
 - 无需启动 HTTP 服务器 —— 只需导出框架实例
-- 只有当文件中存在 `export default app` 时，构建器才会将其识别为函数
+- 只有存在 `export default app` 时，构建器才会把该文件识别为函数
 
 ## 动态路由
 
@@ -267,11 +265,11 @@ export function onRequestGet(context) {
 
 ## 本地开发
 
-```bash
-npm install -g edgeone          # Install CLI
-edgeone pages dev               # Start local dev server on port 8088
-# Push to remote repo to deploy
-```
+本 MCP 不使用 EdgeOne CLI，云函数在这里没有本地开发服务器。请在预览部署上验证改动：
+
+1. 调用 `deploy` 工具，传入 `target: "preview"`，并在 `source` 中传入项目文件（`type: "inline"`）。
+2. 打开返回的预览 `url`，调用函数路径，例如 `GET /api/data`。
+3. 如果部署失败，请通过 `get_deployment_log` 读取返回的构建日志地址。
 
 ## 限制
 
@@ -282,11 +280,12 @@ edgeone pages dev               # Start local dev server on port 8088
 | 实际运行时间 | 120 秒 |
 | 运行时 | Node.js v20.x |
 
-⚠️ 不要在本地存储持久化文件 —— 持久化数据请使用外部存储（例如腾讯云 COS）。
+⚠️ 不要在本地存储持久化文件 —— 持久数据请使用外部存储（例如 Tencent Cloud COS）。
 
 ## 模板项目
 
+- **PostgreSQL（EdgeOne Makers PostgreSQL）**：[makers-pg-example](https://github.com/TencentEdgeOne/makers-pg-example) | [SDK 参考文档](https://makers.edgeone.link/document/postgresql-sdk-reference)
 - **MySQL 连接**：[mysql-template](https://github.com/TencentEdgeOne/mysql-template/) | [预览](https://mysql-template.edgeone.run)
 - **Express**：[express-template](https://github.com/TencentEdgeOne/express-template/) | [预览](https://express-template.edgeone.run)
 - **Koa**：[koa-template](https://github.com/TencentEdgeOne/koa-template/) | [预览](https://koa-template.edgeone.run)
-- **AI 语音聊天（WebSocket）**：[pages-ai-voice-chat](https://github.com/TencentEdgeOne/pages-ai-voice-chat) | [预览](https://pages-ai-voice-chat.edgeone.site)
+- **AI 语音聊天（WebSocket）**：[makers-ai-voice-chat](https://github.com/TencentEdgeOne/pages-ai-voice-chat) | [预览](https://pages-ai-voice-chat.edgeone.site)

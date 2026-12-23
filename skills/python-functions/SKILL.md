@@ -1,7 +1,7 @@
 ---
 name: python-functions
-description: "EdgeOne Pages — python functions guidance"
-summary: "EdgeOne Pages python functions"
+description: "EdgeOne Makers — Python cloud functions guidance"
+summary: "EdgeOne Makers Python cloud functions"
 metadata:
   priority: 6
   pathPatterns: []
@@ -257,11 +257,11 @@ These are not scanned or copied to build output:
 
 ## Local Development
 
-```bash
-npm install -g edgeone          # Install CLI
-edgeone pages dev               # Start local dev server
-# Push to remote repo to deploy
-```
+This MCP does not use the EdgeOne CLI, and Cloud Functions have no local dev server here. Verify changes on a preview deployment:
+
+1. Call the `deploy` tool with `target: "preview"` and the project files in `source` (`type: "inline"`).
+2. Open the returned preview `url` and call the function path, for example `GET /api/data`.
+3. If the deployment fails, read the build log address returned by `get_deployment_log`.
 
 ## Limits
 

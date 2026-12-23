@@ -1,7 +1,7 @@
 ---
 name: node-functions
-description: "EdgeOne Pages — node functions guidance"
-summary: "EdgeOne Pages node functions"
+description: "EdgeOne Makers — Node.js cloud functions guidance"
+summary: "EdgeOne Makers Node.js cloud functions"
 metadata:
   priority: 6
   pathPatterns: []
@@ -77,7 +77,7 @@ export function onRequest(context) {
     uuid,       // EO-LOG-UUID unique request identifier
     request,    // Standard Request object
     params,     // Dynamic route params, e.g. { id: "123" }
-    env,        // Environment variables from Pages console
+    env,        // Environment variables from Makers console
     clientIp,   // Client IP address
     server,     // { region: string, requestId: string }
     geo,        // Client geolocation info
@@ -90,23 +90,21 @@ export function onRequest(context) {
 ## Using npm packages
 
 ```javascript
-// cloud-functions/api/data.js
-import mysql from 'mysql2/promise';
+// cloud-functions/api/notes.js
+import { createClient } from '@edgeone/makers-pg';
 
 export async function onRequestGet(context) {
-  const connection = await mysql.createConnection({
-    host: context.env.DB_HOST,
-    user: context.env.DB_USER,
-    password: context.env.DB_PASSWORD,
-    database: context.env.DB_NAME,
-  });
+  // MY_PG_* are injected by the project's PostgreSQL binding (makers-database Skill)
+  const db = createClient(context.env.MY_PG_URL, context.env.MY_PG_SECRET_KEY);
 
-  const [rows] = await connection.execute('SELECT * FROM users LIMIT 10');
-  await connection.end();
+  const { data, error } = await db.from('notes').select('id, body').limit(10);
+  if (error) return Response.json({ error: error.message }, { status: 500 });
 
-  return Response.json({ users: rows });
+  return Response.json({ notes: data });
 }
 ```
+
+This is EdgeOne Makers PostgreSQL, the platform's managed database: no connection pool and no `postgres://` string, just an HTTPS Data API. Bind the database to the project and redeploy before the variables exist. An external MySQL works the same way through its own driver — `mysql2/promise` with `context.env.DB_HOST`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME`.
 
 ⚠️ Install dependencies in project root `package.json` — the platform builds them automatically.
 
@@ -184,7 +182,7 @@ export default app;
 ```
 cloud-functions/
 ├── index.js
-├── hello-pages.js
+├── hello-makers.js
 ├── api/
 │   ├── users/
 │   │   ├── list.js
@@ -198,13 +196,13 @@ cloud-functions/
 | File path | Route |
 |-----------|-------|
 | `cloud-functions/index.js` | `example.com/` |
-| `cloud-functions/hello-pages.js` | `example.com/hello-pages` |
+| `cloud-functions/hello-makers.js` | `example.com/hello-makers` |
 | `cloud-functions/api/users/list.js` | `example.com/api/users/list` |
 | `cloud-functions/api/users/[id].js` | `example.com/api/users/:id` |
 | `cloud-functions/api/[[default]].js` | `example.com/api/*` (catch-all) |
 
 > **Notes:**
-> - Trailing slash `/` is optional: `/hello-pages` and `/hello-pages/` both route to `cloud-functions/hello-pages.js`
+> - Trailing slash `/` is optional: `/hello-makers` and `/hello-makers/` both route to `cloud-functions/hello-makers.js`
 > - If a Node.js route conflicts with a static asset route, the static asset takes priority
 > - Routes are case-sensitive
 
@@ -267,11 +265,11 @@ export function onRequestGet(context) {
 
 ## Local Development
 
-```bash
-npm install -g edgeone          # Install CLI
-edgeone pages dev               # Start local dev server on port 8088
-# Push to remote repo to deploy
-```
+This MCP does not use the EdgeOne CLI, and Cloud Functions have no local dev server here. Verify changes on a preview deployment:
+
+1. Call the `deploy` tool with `target: "preview"` and the project files in `source` (`type: "inline"`).
+2. Open the returned preview `url` and call the function path, for example `GET /api/data`.
+3. If the deployment fails, read the build log address returned by `get_deployment_log`.
 
 ## Limits
 
@@ -286,7 +284,8 @@ edgeone pages dev               # Start local dev server on port 8088
 
 ## Template Projects
 
+- **PostgreSQL (EdgeOne Makers PostgreSQL)**: [makers-pg-example](https://github.com/TencentEdgeOne/makers-pg-example) | [SDK reference](https://makers.edgeone.link/document/postgresql-sdk-reference)
 - **MySQL connection**: [mysql-template](https://github.com/TencentEdgeOne/mysql-template/) | [Preview](https://mysql-template.edgeone.run)
 - **Express**: [express-template](https://github.com/TencentEdgeOne/express-template/) | [Preview](https://express-template.edgeone.run)
 - **Koa**: [koa-template](https://github.com/TencentEdgeOne/koa-template/) | [Preview](https://koa-template.edgeone.run)
-- **AI Voice Chat (WebSocket)**: [pages-ai-voice-chat](https://github.com/TencentEdgeOne/pages-ai-voice-chat) | [Preview](https://pages-ai-voice-chat.edgeone.site)
+- **AI Voice Chat (WebSocket)**: [makers-ai-voice-chat](https://github.com/TencentEdgeOne/pages-ai-voice-chat) | [Preview](https://pages-ai-voice-chat.edgeone.site)

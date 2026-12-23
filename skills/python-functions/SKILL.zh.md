@@ -1,7 +1,7 @@
 ---
 name: python-functions
-description: "EdgeOne Pages — python functions guidance"
-summary: "EdgeOne Pages python functions"
+description: "EdgeOne Makers — Python cloud functions guidance"
+summary: "EdgeOne Makers Python cloud functions"
 metadata:
   priority: 6
   pathPatterns: []
@@ -33,7 +33,7 @@ metadata:
 
 `cloud-functions/` 下的 Python 3.10 运行时函数。支持 Handler 类、WSGI（Flask/Django）和 ASGI（FastAPI/Sanic）三种模式，并自动检测依赖。
 
-> **运行时：** Python 3.10 —— 自动检测框架、自动安装依赖，无需手动配置。
+> **运行时：** Python 3.10 — 自动检测框架、自动安装依赖，无需手动配置。
 
 ## 开发模式
 
@@ -59,11 +59,11 @@ class handler(BaseHTTPRequestHandler):
         self.wfile.write('{"message": "Hello from Python Functions!"}'.encode('utf-8'))
 ```
 
-访问：`GET /api/hello`
+访问方式：`GET /api/hello`
 
 **Handler 模式的关键规则：**
 - 类必须命名为 `handler`（小写），并继承 `BaseHTTPRequestHandler`
-- 通过实现 `do_GET`、`do_POST`、`do_PUT`、`do_DELETE` 等方法处理不同的 HTTP 方法
+- 通过实现 `do_GET`、`do_POST`、`do_PUT`、`do_DELETE` 等方法来处理不同的 HTTP 方法
 
 ### 处理 POST 请求
 
@@ -86,7 +86,7 @@ class handler(BaseHTTPRequestHandler):
         self.wfile.write(response.encode('utf-8'))
 ```
 
-### handler 类的属性
+### Handler 类的属性
 
 | 属性/方法 | 类型 | 说明 |
 |-----------------|------|-------------|
@@ -95,9 +95,9 @@ class handler(BaseHTTPRequestHandler):
 | `self.headers` | `dict-like` | 请求头 |
 | `self.rfile` | `file` | 请求体输入流 |
 | `self.wfile` | `file` | 响应体输出流 |
-| `self.send_response(code)` | method | 发送 HTTP 状态码 |
-| `self.send_header(key, value)` | method | 发送响应头 |
-| `self.end_headers()` | method | 结束响应头 |
+| `self.send_response(code)` | 方法 | 发送 HTTP 状态码 |
+| `self.send_header(key, value)` | 方法 | 发送响应头 |
+| `self.end_headers()` | 方法 | 结束响应头 |
 
 ### 获取查询参数
 
@@ -143,9 +143,9 @@ def create_user():
     return jsonify({'message': 'User created', 'user': data}), 201
 ```
 
-访问：`GET /api/users`、`POST /api/users`
+访问方式：`GET /api/users`、`POST /api/users`
 
-> **路由前缀剥离**：运行时会自动剥离文件系统路由前缀。`api/index.py` → 前缀为 `/api`，因此请求 `/api/users` 在 Flask 内部变为 `/users`。框架路由请只定义为相对路径。
+> **路由前缀剥离**：运行时会自动剥离文件系统路由前缀。`api/index.py` → 前缀为 `/api`，因此请求 `/api/users` 在 Flask 内部变为 `/users`。框架路由只能定义为相对路径。
 
 ## FastAPI 框架（ASGI）
 
@@ -169,7 +169,7 @@ async def create_item(item: dict):
     return {'message': 'Item created', 'item': item}
 ```
 
-访问：`GET /api/items`、`GET /api/items/123`、`POST /api/items`
+访问方式：`GET /api/items`、`GET /api/items/123`、`POST /api/items`
 
 ## 文件系统路由
 
@@ -193,7 +193,7 @@ cloud-functions/
 | `cloud-functions/api/hello.py` | `example.com/api/hello` |
 | `cloud-functions/api/users/index.py` | `example.com/api/users` |
 | `cloud-functions/api/users/[id].py` | `example.com/api/users/:id` |
-| `cloud-functions/api/[[default]].py` | `example.com/api/*`（兜底匹配） |
+| `cloud-functions/api/[[default]].py` | `example.com/api/*`（兜底） |
 
 ### 路由匹配优先级（从高到低）
 
@@ -208,7 +208,7 @@ cloud-functions/
 - `app = Flask(...)` / `app = FastAPI(...)` —— 框架实例模式
 - `application = get_wsgi_application()` —— Django WSGI 模式
 
-其他 `.py` 文件被视为辅助模块 —— 会被复制到构建产物中供导入，但不会注册为路由。
+其他 `.py` 文件会被视为辅助模块 —— 会复制到构建产物中供导入，但不会注册为路由。
 
 ## 动态路由参数
 
@@ -230,11 +230,11 @@ class handler(BaseHTTPRequestHandler):
 
 ### 自动检测
 
-构建器会扫描 `cloud-functions/` 下所有 `.py` 文件中的 `import` 语句，自动检测第三方包。支持：`fastapi`、`flask`、`django`、`sanic`、`requests`、`httpx`、`pydantic`、`sqlalchemy`、`redis`、`pymongo`、`numpy`、`pandas` 等。
+构建器会扫描 `cloud-functions/` 下所有 `.py` 文件中的 `import` 语句，并自动检测第三方包。支持的包包括：`fastapi`、`flask`、`django`、`sanic`、`requests`、`httpx`、`pydantic`、`sqlalchemy`、`redis`、`pymongo`、`numpy`、`pandas` 等。
 
 ### 手动声明依赖
 
-将 `requirements.txt` 放在以下位置之一（按优先级排序）：
+请将 `requirements.txt` 放在以下位置之一（按优先级排序）：
 1. `cloud-functions/requirements.txt`（推荐）
 2. 项目根目录的 `requirements.txt`
 
@@ -249,7 +249,7 @@ openai>=1.0.0
 
 ### 排除的目录
 
-以下目录不会被扫描，也不会被复制到构建产物中：
+以下目录不会被扫描，也不会复制到构建产物中：
 - `__pycache__`、`.git`、`node_modules`
 - `venv`、`.venv`（虚拟环境）
 - `scripts`（本地测试脚本）
@@ -257,11 +257,11 @@ openai>=1.0.0
 
 ## 本地开发
 
-```bash
-npm install -g edgeone          # Install CLI
-edgeone pages dev               # Start local dev server
-# Push to remote repo to deploy
-```
+本 MCP 不使用 EdgeOne CLI，云函数在这里没有本地开发服务器。请在预览部署上验证改动：
+
+1. 调用 `deploy` 工具，传入 `target: "preview"`，并在 `source` 中传入项目文件（`type: "inline"`）。
+2. 打开返回的预览 `url`，调用函数路径，例如 `GET /api/data`。
+3. 如果部署失败，请通过 `get_deployment_log` 读取返回的构建日志地址。
 
 ## 限制
 
@@ -272,7 +272,7 @@ edgeone pages dev               # Start local dev server
 | 实际运行时间 | 120 秒 |
 | 运行时 | Python 3.10 |
 
-⚠️ 不要在本地存储持久化文件 —— 持久数据请使用外部存储（例如腾讯云 COS）。
+⚠️ 不要在本地存储持久化文件 —— 持久数据请使用外部存储（例如 Tencent Cloud COS）。
 
 ## 模板项目
 

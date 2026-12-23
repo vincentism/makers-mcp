@@ -10,8 +10,9 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 
-import type { GuideSkill, GuideSignals, GuideText } from "../src/guidance.js";
+import type { GuideSkill, GuideSignals, GuideSkillRaw, GuideText } from "../src/guidance.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const skillsDir = join(root, "skills");
@@ -20,14 +21,13 @@ const FRONTMATTER_RE = /^---\r?\n[\s\S]*?\r?\n---\r?\n/;
 
 /** skill 名 → search_guidance 的 topic。没有列出的 skill 不属于任何 topic，任何查询都可能用到。 */
 const TOPICS: Record<string, string> = {
-  "edgeone-pages-deploy": "deployment",
+  "getting-started": "deployment",
   "edge-functions": "edge-functions",
   "node-functions": "node-functions",
   "python-functions": "python-functions",
   "go-functions": "go-functions",
   middleware: "middleware",
   "kv-storage": "kv-storage",
-  "edgeone-cli": "cli",
 };
 
 const indentOf = (line: string) => line.length - line.trimStart().length;
@@ -126,7 +126,6 @@ const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filt
 
 /** 没有 promptSignals 的通用 skill 用哪些词匹配；描述正文里全是普通词，不能直接拿来当匹配词。 */
 const GENERIC_PHRASES: Record<string, string[]> = {
-  "edgeone-pages": ["edgeone", "pages"],
   recipes: ["recipes", "recipe", "example", "示例", "样例", "模板"],
   troubleshooting: ["troubleshooting", "debug", "error", "报错", "排错", "排查", "失败", "不生效"],
 };
@@ -181,8 +180,25 @@ const skills: GuideSkill[] = readdirSync(skillsDir)
     };
   });
 
+/**
+ * skill 文本压缩后以 base64 写入生成文件。
+ *
+ * 原因：EdgeOne CLI 打包云函数时会对整份产物做纯文本替换（`export function` → `function`、删掉 `export default` 等），
+ * 不区分代码和字符串，skill 里的示例代码因此在线上被改写。base64 里不会出现这些词，运行时再解压还原。
+ */
+const pack = (text: GuideText): string => gzipSync(Buffer.from(JSON.stringify(text), "utf8")).toString("base64");
+
+const rawSkills: GuideSkillRaw[] = skills.map(({ en, zh, ...rest }) => ({
+  ...rest,
+  en: pack(en),
+  ...(zh ? { zh: pack(zh) } : {}),
+}));
+
 const zhCount = skills.filter((skill) => skill.zh).length;
-const banner = "// 由 scripts/build-guidance.ts 生成，不要手工修改。来源：skills/<name>/SKILL.md，中文版 skills/<name>/SKILL.zh.md\n\n";
-const body = `import type { GuideSkill } from "./guidance.js";\n\n/** search_guidance 的检索源：官方 skill 的章节索引与全文。 */\nexport const GUIDE_SKILLS: GuideSkill[] = ${JSON.stringify(skills, null, 2)};\n`;
+const banner = `// 由 scripts/build-guidance.ts 生成，不要手工修改。来源：skills/<name>/SKILL.md，中文版 skills/<name>/SKILL.zh.md
+// skill 文本经 gzip + base64 保存，由 src/guidance.ts 在加载时解压；不要改成明文，见 build-guidance.ts 里的说明。
+
+`;
+const body = `import type { GuideSkillRaw } from "./guidance.js";\n\n/** search_guidance 的检索源：官方 skill 的章节索引与全文（en / zh 为 gzip + base64）。 */\nexport const GUIDE_SKILLS_RAW: GuideSkillRaw[] = ${JSON.stringify(rawSkills, null, 2)};\n`;
 writeFileSync(outFile, banner + body);
 console.log(`已生成 ${skills.length} 个 skill（中文版 ${zhCount} 个）、${skills.reduce((sum, skill) => sum + skill.en.sections.length, 0)} 个章节 → ${outFile}`);

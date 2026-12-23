@@ -1,7 +1,8 @@
+import { gunzipSync } from "node:zlib";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import type { FetchFn } from "./makers-api.js";
-import { GUIDE_SKILLS } from "./guidance.generated.js";
+import { GUIDE_SKILLS_RAW } from "./guidance.generated.js";
 
 /**
  * 开发指导检索：先在官方 skill 里找相关章节并返回内容，skill 没有命中时再搜索官方文档。
@@ -47,7 +48,23 @@ export interface GuideSkill {
   zh?: GuideText;
 }
 
-export const GUIDE_TOPICS = ["deployment", "edge-functions", "node-functions", "python-functions", "go-functions", "middleware", "kv-storage", "cli"] as const;
+/** 生成文件里的形态：skill 文本压缩成 gzip + base64，加载时由 GUIDE_SKILLS 还原。 */
+export type GuideSkillRaw = Omit<GuideSkill, "en" | "zh"> & { en: string; zh?: string };
+
+const unpack = (packed: string): GuideText => JSON.parse(gunzipSync(Buffer.from(packed, "base64")).toString("utf8"));
+
+/**
+ * 生成文件不直接存明文：EdgeOne CLI 打包云函数时会对整份产物做纯文本替换（去掉 `export function` 的 `export`、
+ * 删掉 `export default` 等），不区分代码和字符串，skill 里的示例代码会在线上被改写。
+ */
+export const GUIDE_SKILLS: GuideSkill[] = GUIDE_SKILLS_RAW.map(({ en, zh, ...skill }) => ({
+  ...skill,
+  en: unpack(en),
+  ...(zh ? { zh: unpack(zh) } : {}),
+}));
+
+/** 可限定的主题。没有 CLI 主题：本服务不依赖 CLI，相关指引在 deployment 主题的入门 skill 里。 */
+export const GUIDE_TOPICS = ["deployment", "edge-functions", "node-functions", "python-functions", "go-functions", "middleware", "kv-storage"] as const;
 export type GuideTopic = (typeof GUIDE_TOPICS)[number];
 
 /** 完整 skill 全文通过 MCP Resources 读取：英文 makers://skill/<name>，中文 makers://skill/<name>/zh。 */

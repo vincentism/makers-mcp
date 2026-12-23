@@ -1,7 +1,7 @@
 ---
 name: go-functions
-description: "EdgeOne Pages — go functions guidance"
-summary: "EdgeOne Pages go functions"
+description: "EdgeOne Makers — Go cloud functions guidance"
+summary: "EdgeOne Makers Go cloud functions"
 metadata:
   priority: 6
   pathPatterns: []
@@ -32,9 +32,9 @@ metadata:
 ---
 # Go Functions
 
-位于 `cloud-functions/` 下的 Go 运行时函数。高性能编译型语言，内存占用低、冷启动快。支持 Handler 模式（文件系统路由）和 Framework 模式（Gin、Echo、Fiber、Chi）。
+`cloud-functions/` 下的 Go 运行时函数。编译型语言，高性能、内存占用低、冷启动快。支持 Handler 模式（文件系统路由）和 Framework 模式（Gin、Echo、Fiber、Chi）。
 
-> **运行时：** Go 1.26+ —— 由平台自动交叉编译。无需手动配置构建。
+> **运行时：**Go 1.26+——由平台自动交叉编译。无需手动配置构建。
 
 ## 开发模式
 
@@ -43,11 +43,11 @@ metadata:
 | **Handler** | 简单 API、Serverless 风格 | 文件系统路由（文件 = 路由） | 无（标准 `net/http`） |
 | **Framework** | 完整 Web 应用、RESTful API | 框架内置路由 | Gin / Echo / Fiber / Chi |
 
-⚠️ 每个项目只能使用**一种模式** —— 不要混用 Handler 和 Framework 模式。
+⚠️ 每个项目只能使用**一种模式**——不要混用 Handler 和 Framework 模式。
 
 ## Handler 模式
 
-每个 `.go` 文件导出一个符合 `http.HandlerFunc` 签名的 handler 函数。
+每个 `.go` 文件导出一个与 `http.HandlerFunc` 签名匹配的 handler 函数。
 
 文件：`cloud-functions/hello.go`
 
@@ -62,21 +62,21 @@ import (
 func Handler(w http.ResponseWriter, r *http.Request) {
     w.Header().Set("Content-Type", "application/json")
     json.NewEncoder(w).Encode(map[string]string{
-        "message": "Hello from Go Functions on EdgeOne Pages!",
+        "message": "Hello from Go Functions on EdgeOne Makers!",
     })
 }
 ```
 
-访问：`GET /hello`
+访问方式：`GET /hello`
 
 **Handler 模式的关键规则：**
 - 包名必须是 `handler`
-- 导出函数必须符合 `http.HandlerFunc` 签名：`func(http.ResponseWriter, *http.Request)`
+- 导出函数必须匹配 `http.HandlerFunc` 签名：`func(http.ResponseWriter, *http.Request)`
 - 函数名可以是任意合法的导出 Go 名称（例如 `Handler`、`ServeHTTP`、`GetUsers`）
 
 ## Framework 模式（Gin 示例）
 
-**零配置、开箱即用**：编写标准的框架代码 —— 平台会在构建时自动处理端口适配和路径映射。
+**零配置、开箱即用**：编写标准的框架代码——平台会在构建时自动处理端口适配和路径映射。
 
 文件：`cloud-functions/api.go`
 
@@ -95,7 +95,7 @@ func main() {
     {
         v1.GET("/hello", func(c *gin.Context) {
             c.JSON(http.StatusOK, gin.H{
-                "message": "Hello from Gin on EdgeOne Pages!",
+                "message": "Hello from Gin on EdgeOne Makers!",
             })
         })
 
@@ -111,7 +111,7 @@ func main() {
 }
 ```
 
-访问：`GET /api/v1/hello`、`GET /api/v1/users` 等。
+访问方式：`GET /api/v1/hello`、`GET /api/v1/users` 等。
 
 ### 入口文件名决定 URL 前缀
 
@@ -121,9 +121,9 @@ func main() {
 | `main.go` | `/main` | `/main/v1/hello` | `/v1/hello` |
 | `api.go` | `/api` | `/api/v1/hello` | `/v1/hello` |
 
-> 当入口文件不是 `index.go` 时，前端访问必须加上文件名前缀。但框架路由保持不变 —— 前缀会在到达框架之前被去掉。
+> 当入口文件不是 `index.go` 时，前端必须加上文件名前缀。但框架路由保持不变——前缀在到达框架之前会被剥离。
 
-## Framework 模式 —— Echo 示例
+## Framework 模式 — Echo 示例
 
 文件：`cloud-functions/api.go`
 
@@ -153,7 +153,7 @@ func main() {
 ```
 cloud-functions/
 ├── index.go
-├── hello-pages.go
+├── hello-makers.go
 ├── helloworld.go
 ├── api/
 │   ├── users/
@@ -168,7 +168,7 @@ cloud-functions/
 | 文件路径 | 路由 |
 |-----------|-------|
 | `cloud-functions/index.go` | `example.com/` |
-| `cloud-functions/hello-pages.go` | `example.com/hello-pages` |
+| `cloud-functions/hello-makers.go` | `example.com/hello-makers` |
 | `cloud-functions/api/users/list.go` | `example.com/api/users/list` |
 | `cloud-functions/api/users/[id].go` | `example.com/api/users/:id` |
 | `cloud-functions/api/[[default]].go` | `example.com/api/*`（兜底） |
@@ -192,13 +192,12 @@ cloud-functions/
 
 ## 本地开发
 
-前提条件：本地已安装 Go。
+此 MCP 不使用 EdgeOne CLI，云函数在这里也没有本地开发服务器。请在预览部署上验证改动：
 
-```bash
-npm install -g edgeone          # Install CLI
-edgeone pages dev               # Start local dev server
-# Push to remote repo to deploy
-```
+1. 调用 `deploy` 工具，传入 `target: "preview"` 以及 `source` 中的项目文件（`type: "inline"`）。
+2. 打开返回的预览 `url` 并调用函数路径，例如 `GET /api/data`。
+   本地无需安装 Go：平台会自动构建 `go.mod` 项目。只有在运行单元测试时才需要本地的 Go 工具链。
+3. 如果部署失败，请通过 `get_deployment_log` 读取返回的构建日志地址。
 
 ## 限制
 
@@ -207,9 +206,9 @@ edgeone pages dev               # Start local dev server
 | 代码包大小 | 128 MB |
 | 请求体 | 6 MB |
 | 实际运行时间 | 120 秒 |
-| 运行时 | Go 1.26+（向后兼容） |
+| 运行时 | Go 1.26+（向下兼容） |
 
-⚠️ 不要在本地存储持久化文件 —— 持久化数据请使用外部存储（例如腾讯云 COS）。
+⚠️ 不要在本地存储持久化文件——持久数据请使用外部存储（例如腾讯云 COS）。
 
 ## 模板项目
 

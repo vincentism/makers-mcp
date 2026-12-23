@@ -1,7 +1,7 @@
 ---
 name: middleware
-description: "EdgeOne Pages — middleware guidance"
-summary: "EdgeOne Pages middleware"
+description: "EdgeOne Makers — middleware guidance"
+summary: "EdgeOne Makers middleware"
 metadata:
   priority: 6
   pathPatterns: []
@@ -27,13 +27,14 @@ metadata:
     minScore: 6
   validate: []
 ---
+
 # 中间件
 
-运行在边缘节点的轻量请求拦截（V8 运行时）。用于重定向、重写、鉴权守卫、A/B 测试和请求头注入。
+在边缘运行的轻量级请求拦截（V8 运行时）。用于重定向、重写、鉴权守卫、A/B 测试和请求头注入。
 
 > ⚠️ **框架项目（Next.js、Nuxt 等）**：不要使用这种平台中间件格式。请改用框架自带的中间件（例如 Next.js 的 `middleware.ts` 配合 `NextRequest`/`NextResponse`）。下文的模式仅适用于非框架项目或纯静态项目。
 
-## 基本中间件
+## 基础中间件
 
 文件：`middleware.js`（项目根目录）
 
@@ -51,7 +52,7 @@ export function middleware(context) {
 | 属性 | 类型 | 说明 |
 |----------|------|-------------|
 | `request` | `Request` | 当前请求对象 |
-| `next(options?)` | `Function` | 继续到源站；可选修改请求头 |
+| `next(options?)` | `Function` | 继续到源站；可选择修改请求头 |
 | `redirect(url, status?)` | `Function` | 重定向（默认 307） |
 | `rewrite(url)` | `Function` | 重写请求路径（对客户端透明） |
 | `geo` | `GeoProperties` | 客户端地理位置 |
@@ -59,7 +60,7 @@ export function middleware(context) {
 
 ## 路由匹配
 
-默认情况下，中间件会在**所有**路由上运行。使用 `config.matcher` 限定范围：
+默认情况下，中间件在**所有**路由上运行。使用 `config.matcher` 限定作用范围：
 
 ```javascript
 // Only run on /api/* routes

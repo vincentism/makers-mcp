@@ -1,7 +1,7 @@
 ---
 name: edge-functions
-description: "EdgeOne Pages — edge functions guidance"
-summary: "EdgeOne Pages edge functions"
+description: "EdgeOne Makers — edge functions guidance"
+summary: "EdgeOne Makers edge functions"
 metadata:
   priority: 7
   pathPatterns: []
@@ -25,15 +25,16 @@ metadata:
     minScore: 6
   validate: []
 ---
+
 # 边缘函数
 
-基于 V8、运行在边缘节点的轻量函数。适合简单 API、KV 存储访问和超低延迟响应。
+基于 V8 的轻量级函数，在边缘运行。非常适合简单 API、KV 存储访问以及超低延迟响应。
 
-> **运行时：** V8（类似 Cloudflare Workers）——不是 Node.js。不要使用 Node.js 内置模块或 npm 包。
+> **运行时：**V8（类似 Cloudflare Workers）——不是 Node.js。不要使用 Node.js 内置模块或 npm 包。
 >
-> ⚠️ 本 V8 运行时**不支持** `Response.json()`。请始终改用 `new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } })`。
+> ⚠️ 此 V8 运行时中**不可用** `Response.json()`。请始终改用 `new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } })`。
 
-## 基本函数
+## 基础函数
 
 文件：`edge-functions/api/hello.js`
 
@@ -43,7 +44,7 @@ export default function onRequest(context) {
 }
 ```
 
-访问：`GET /api/hello`
+访问方式：`GET /api/hello`
 
 ## HTTP 方法处理函数
 
@@ -78,7 +79,7 @@ export function onRequest(context) {
   const {
     request,    // Standard Request object
     params,     // Dynamic route params, e.g. { id: "123" }
-    env,        // Environment variables from Pages console
+    env,        // Environment variables from Makers console
     waitUntil,  // Extend function lifetime for async tasks
   } = context;
 
@@ -113,9 +114,11 @@ export function onRequest(context) {
 }
 ```
 
-## KV 存储（仅限边缘函数）
+## KV 存储（仅限 Edge Functions）
 
-⚠️ **前置条件**：使用 KV 之前，必须先在 EdgeOne Pages 控制台启用 KV 存储、创建命名空间并绑定到你的项目。完整配置步骤见 [kv-storage.md](kv-storage.md)（同目录）。
+> 交叉引用：如果你的代码使用了 `context.store` 或 KV API，请同时阅读 `kv-storage` skill（`makers://skill/kv-storage`）。
+
+⚠️ **前提条件**：在使用 KV 之前，你必须先在 EdgeOne Makers 控制台开通 KV 存储、创建命名空间并将其绑定到你的项目。完整的配置说明请参见 `kv-storage` skill（`makers://skill/kv-storage`）。
 
 KV 命名空间是一个**全局变量**（名称在控制台绑定时设置）——它**不在** `context.env` 上。
 
@@ -139,20 +142,20 @@ export async function onRequest(context) {
 }
 ```
 
-完整的 KV 存储 API 参考和使用指南见：[kv-storage.md](kv-storage.md)（同目录）。
+完整的 KV 存储 API 参考和使用指南，请参见：`kv-storage` skill（`makers://skill/kv-storage`）。
 
 ## 支持的运行时 API
 
-边缘函数运行在 V8 上，支持以下 Web 标准 API：
-- **Fetch API** —— `fetch()`，用于发起出站 HTTP 请求
-- **Cache API** —— `caches.open()`、`cache.match()`、`cache.put()`
-- **Headers / Request / Response** —— 标准 Web API 对象
-- **Streams** —— `ReadableStream`、`WritableStream`、`TransformStream`
-- **Web Crypto** —— `crypto.subtle`，用于加密/签名
-- **Encoding** —— `TextEncoder`、`TextDecoder`
-- **URL / URLSearchParams** —— URL 解析
+Edge Functions 运行在 V8 上，支持以下 Web 标准 API：
+- **Fetch API** — `fetch()`，用于出站 HTTP 请求
+- **Cache API** — `caches.open()`、`cache.match()`、`cache.put()`
+- **Headers / Request / Response** — 标准 Web API 对象
+- **Streams** — `ReadableStream`、`WritableStream`、`TransformStream`
+- **Web Crypto** — `crypto.subtle`，用于加密/签名
+- **Encoding** — `TextEncoder`、`TextDecoder`
+- **URL / URLSearchParams** — URL 解析
 
-⚠️ **不可用**：Node.js 内置模块（`fs`、`path`、`http`、Node 的 `crypto`）、`require()`、npm 包。
+⚠️ **不可用**：Node.js 内置模块（`fs`、`path`、`http`、来自 Node 的 `crypto`）、`require()`、npm 包。
 
 ## 限制
 
@@ -160,5 +163,5 @@ export async function onRequest(context) {
 |----------|-------|
 | 代码包大小 | 5 MB |
 | 请求体 | 1 MB |
-| 单次调用 CPU 时间 | 200 ms |
-| 语言 | 仅支持 JavaScript (ES2023+) |
+| 每次调用的 CPU 时间 | 200 ms |
+| 语言 | 仅 JavaScript (ES2023+) |

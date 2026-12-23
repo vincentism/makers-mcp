@@ -1,7 +1,7 @@
 ---
 name: kv-storage
-description: "EdgeOne Pages — kv storage guidance"
-summary: "EdgeOne Pages kv storage"
+description: "EdgeOne Makers — KV storage guidance"
+summary: "EdgeOne Makers KV storage"
 metadata:
   priority: 6
   pathPatterns: []
@@ -28,51 +28,51 @@ metadata:
 ---
 # KV 存储
 
-EdgeOne Pages KV 是一项部署在多个边缘节点上的全球分布式**键值持久存储**服务。数据采用最终一致性模型，可在 **60 秒**内完成全球同步。
+EdgeOne Makers KV 是一项部署在多个边缘节点上的全球分布式**键值持久存储**服务。数据遵循最终一致性模型，并在 **60 秒**内完成全球同步。
 
-> ⚠️ KV 存储**仅在 Edge Functions 中可用** —— Node Functions 不支持。
+> ⚠️ KV 存储**仅在 Edge Functions 中可用**——Node Functions 不支持。
 
-## 前置条件（使用 KV 之前必须完成）
+## 前提条件（使用 KV 之前必须完成）
 
-**在编写任何代码之前，必须先在 EdgeOne Pages 控制台中开通 KV 存储。**
+**你必须先在 EdgeOne Makers 控制台开通 KV 存储，然后再编写任何代码。**
 
-### 第 1 步 —— 开通 KV 存储
+### 步骤 1 — 开通 KV 存储
 
-1. 登录 [EdgeOne Pages 控制台](https://console.cloud.tencent.com/edgeone/pages)
+1. 登录 [EdgeOne Makers 控制台](https://console.cloud.tencent.com/edgeone/pages)
 2. 进入 **"KV Storage"** 页面
-3. 点击 **"Apply Now"** 开通（免费额度包含 1 GB 存储）
+3. 点击 **"Apply Now"** 开通（免费额度包含 1 GB 存储空间）
 
-### 第 2 步 —— 创建命名空间
+### 步骤 2 — 创建命名空间
 
-命名空间是数据隔离的基本单位（类似一个独立的数据库）：
+命名空间是数据隔离的单位（类似于一个独立的数据库）：
 
-1. 在 "KV Storage" 页面点击 **"Create Namespace"**
+1. 在 "KV Storage" 页面，点击 **"Create Namespace"**
 2. 输入名称（例如 `my-kv-store`）
 3. 等待创建完成
 
-> 一个账号最多可创建 **10** 个命名空间。
+> 每个账号最多可创建 **10** 个命名空间。
 
-### 第 3 步 —— 将命名空间绑定到项目
+### 步骤 3 — 将命名空间绑定到项目
 
-创建命名空间后，将其绑定到你的 EdgeOne Pages 项目并指定一个**变量名**。
+创建命名空间后，将其绑定到你的 EdgeOne Makers 项目并指定一个**变量名**。
 
-**方式 A —— 从 KV Storage 页面：**
+**方式 A — 从 KV Storage 页面：**
 1. 打开命名空间 → **"Associated Projects"** 标签页
 2. 点击 **"Bind Project"**
 3. 选择项目并设置**变量名**（例如 `my_kv`）
 
-**方式 B —— 从项目设置：**
+**方式 B — 从项目设置：**
 1. 打开项目详情 → **"KV Storage"** 菜单
 2. 点击 **"BindNamespace"**
 3. 选择命名空间并设置**变量名**（例如 `my_kv`）
 
-> **变量名**会成为 Edge Function 代码中的**全局变量**。不同的命名空间可以使用不同的变量名。
+> 该**变量名**会成为 Edge Function 代码中的**全局变量**。不同的命名空间可以使用不同的变量名。
 
 ---
 
 ## 核心概念：KV 是一个全局变量
 
-> ⚠️ **关键**：KV 命名空间以**全局变量**的方式访问 —— 它**不在** `context.env` 上。
+> ⚠️ **关键**：KV 命名空间通过**全局变量**访问——它**不在** `context.env` 上。
 
 ```javascript
 // ❌ WRONG — KV is NOT in context.env
@@ -93,7 +93,7 @@ export async function onRequest(context) {
 
 所有方法都在全局 KV 变量（例如 `my_kv`）上调用。
 
-### put —— 写入数据
+### put — 写入数据
 
 ```typescript
 put(key: string, value: string | ArrayBuffer | ArrayBufferView | ReadableStream): Promise<void>
@@ -101,14 +101,14 @@ put(key: string, value: string | ArrayBuffer | ArrayBufferView | ReadableStream)
 
 - `key`：键名（≤ 512 字节，仅限字母、数字和下划线）
 - `value`：值（≤ 25 MB）
-- 返回 `Promise<void>` —— 务必 `await` 以确认写入完成
+- 返回 `Promise<void>`——务必 `await` 以确认写入成功
 
 ```javascript
 await my_kv.put('count', '100');
 await my_kv.put('user', JSON.stringify({ name: 'Alice' }));
 ```
 
-### get —— 读取数据
+### get — 读取数据
 
 ```typescript
 get(key: string, type?: 'text' | 'json' | 'arrayBuffer' | 'stream'): Promise<string | object | ArrayBuffer | ReadableStream | null>
@@ -123,7 +123,7 @@ const user  = await my_kv.get('user', 'json');   // { name: 'Alice' }
 const buf   = await my_kv.get('file', 'arrayBuffer');
 ```
 
-### delete —— 删除数据
+### delete — 删除数据
 
 ```typescript
 delete(key: string): Promise<void>
@@ -133,7 +133,7 @@ delete(key: string): Promise<void>
 await my_kv.delete('count');
 ```
 
-### list —— 枚举键
+### list — 枚举键
 
 ```typescript
 list(options?: { prefix?: string; limit?: number; cursor?: string }): Promise<ListResult>
@@ -148,7 +148,7 @@ list(options?: { prefix?: string; limit?: number; cursor?: string }): Promise<Li
 }
 ```
 
-**获取单页：**
+**单页：**
 ```javascript
 const result = await my_kv.list({ prefix: 'user:' });
 // result.keys → [{ name: 'user:123' }, { name: 'user:456' }]
@@ -223,7 +223,7 @@ export async function onRequestDelete({ params }) {
 }
 ```
 
-### 列出指定前缀的所有键
+### 列出带有指定前缀的所有键
 
 ```javascript
 // edge-functions/api/users.js
@@ -252,13 +252,12 @@ export async function onRequestGet() {
 
 ## 常见错误
 
-| 现象 | 原因 | 解决方法 |
+| 症状 | 原因 | 解决方法 |
 |---------|-------|-----|
 | `ReferenceError: my_kv is not defined` | 未开通 KV 或未绑定命名空间 | 在控制台开通 KV → 创建命名空间 → 绑定到项目 |
 | 访问 `context.env.KV` 返回 `undefined` | KV 是**全局变量**，不在 `context.env` 上 | 直接使用 `my_kv.get(...)`（全局变量） |
-| `get()` 返回的是 Promise 对象而非值 | 缺少 `await` | 务必对 KV 操作使用 `await` |
-| KV 在生产环境可用，但在本地失败 | 项目未关联 | 运行 `edgeone pages link` |
-| Node Functions 中 KV 不可用 | KV 仅在 Edge Functions 中可用 | 将 KV 逻辑迁移到 Edge Functions，或在 Node Functions 中使用外部数据库 |
+| `get()` 返回的是 Promise 对象而不是值 | 缺少 `await` | 对 KV 操作务必使用 `await` |
+| Node Functions 中无法使用 KV | KV 仅在 Edge Functions 中可用 | 将 KV 逻辑迁移到 Edge Functions，或在 Node Functions 中改用 EdgeOne Makers PostgreSQL（`makers-database` Skill）或外部数据库 |
 
 ---
 
@@ -271,7 +270,7 @@ export async function onRequestGet() {
 | 值大小 | ≤ 25 MB |
 | 每个账号的命名空间数 | 10 |
 | 一致性 | 最终一致（全球同步 ≤ 60 秒） |
-| 每次调用返回的列表结果 | 最多 256 条 |
+| 每次调用的列表结果数 | 最多 256 |
 | 支持的运行时 | 仅 Edge Functions |
 
 ---
@@ -279,32 +278,24 @@ export async function onRequestGet() {
 ## 最佳实践
 
 1. **使用键前缀**来组织数据：`user:123`、`cart:456`、`config:theme`
-2. **处理 null** —— 键不存在时 `get()` 返回 `null`
-3. `list()` 之后用 `Promise.all()` **批量读取**，而不是逐个 await
-4. **写入操作务必用 try/catch 包裹**以进行错误处理
-5. **序列化对象** —— `put()` 时使用 `JSON.stringify()`，`get()` 时使用 `'json'` 类型
+2. **处理 null**——键不存在时 `get()` 返回 `null`
+3. 在 `list()` 之后使用 `Promise.all()` **批量读取**，而不是顺序 await
+4. **务必用 try/catch 包裹写操作**以便处理错误
+5. **序列化对象**——`put()` 时使用 `JSON.stringify()`，`get()` 时使用 `'json'` 类型
 
 ---
 
 ## 本地开发
 
-```bash
-# 1. Link to a remote project (required for KV access)
-edgeone pages link
+KV 是一个仅存在于已部署的 Edge Functions 运行时中的全局变量，因此无法通过此 MCP 在本地进行测试。请在预览部署上测试 KV 代码：
 
-# 2. Start dev server
-edgeone pages dev
+1. 在 EdgeOne Makers 控制台开通 KV 存储、创建命名空间并将其绑定到项目（参见上文的前提条件）。
+2. 使用 `deploy` 工具（`target: "preview"`）部署项目。
+3. 在返回的预览 URL 上调用函数路径，例如 `GET /api/counter`。
 
-# 3. Test
-curl http://localhost:8088/api/counter
-```
-
-## 生产部署
+## 生产环境部署
 
 1. 在控制台开通 KV 存储
 2. 创建命名空间
 3. 将其绑定到项目（设置变量名）
-4. 部署：
-   ```bash
-   edgeone pages deploy
-   ```
+4. 使用 `deploy` 工具（`target: "production"`）部署项目。
