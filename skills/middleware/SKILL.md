@@ -1,7 +1,7 @@
 ---
 name: middleware
-description: "EdgeOne Pages — middleware guidance"
-summary: "EdgeOne Pages middleware"
+description: "EdgeOne Makers — middleware guidance"
+summary: "EdgeOne Makers middleware"
 metadata:
   priority: 6
   pathPatterns: []
@@ -27,6 +27,7 @@ metadata:
     minScore: 6
   validate: []
 ---
+
 # Middleware
 
 Lightweight request interception running at the edge (V8 runtime). Use for redirects, rewrites, auth guards, A/B testing, and header injection.

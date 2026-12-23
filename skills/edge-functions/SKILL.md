@@ -1,7 +1,7 @@
 ---
 name: edge-functions
-description: "EdgeOne Pages — edge functions guidance"
-summary: "EdgeOne Pages edge functions"
+description: "EdgeOne Makers — edge functions guidance"
+summary: "EdgeOne Makers edge functions"
 metadata:
   priority: 7
   pathPatterns: []
@@ -25,6 +25,7 @@ metadata:
     minScore: 6
   validate: []
 ---
+
 # Edge Functions
 
 V8-based lightweight functions running at the edge. Ideal for simple APIs, KV storage access, and ultra-low latency responses.
@@ -78,7 +79,7 @@ export function onRequest(context) {
   const {
     request,    // Standard Request object
     params,     // Dynamic route params, e.g. { id: "123" }
-    env,        // Environment variables from Pages console
+    env,        // Environment variables from Makers console
     waitUntil,  // Extend function lifetime for async tasks
   } = context;
 
@@ -115,7 +116,9 @@ export function onRequest(context) {
 
 ## KV Storage (Edge Functions only)
 
-⚠️ **Prerequisites**: You must enable KV Storage in the EdgeOne Pages console, create a namespace, and bind it to your project before using KV. See [kv-storage.md](kv-storage.md) for full setup instructions (same directory).
+> Cross-reference: if your code uses `context.store` or KV APIs, also read the `kv-storage` skill (`makers://skill/kv-storage`).
+
+⚠️ **Prerequisites**: You must enable KV Storage in the EdgeOne Makers console, create a namespace, and bind it to your project before using KV. See the `kv-storage` skill (`makers://skill/kv-storage`) for full setup instructions.
 
 The KV namespace is a **global variable** (name is set when binding in the console) — it is **NOT** on `context.env`.
 
@@ -139,7 +142,7 @@ export async function onRequest(context) {
 }
 ```
 
-For full KV Storage API reference and usage guide, see: [kv-storage.md](kv-storage.md) (same directory).
+For full KV Storage API reference and usage guide, see: the `kv-storage` skill (`makers://skill/kv-storage`).
 
 ## Supported Runtime APIs
 

@@ -1,7 +1,7 @@
 ---
 name: go-functions
-description: "EdgeOne Pages — go functions guidance"
-summary: "EdgeOne Pages go functions"
+description: "EdgeOne Makers — Go cloud functions guidance"
+summary: "EdgeOne Makers Go cloud functions"
 metadata:
   priority: 6
   pathPatterns: []
@@ -62,7 +62,7 @@ import (
 func Handler(w http.ResponseWriter, r *http.Request) {
     w.Header().Set("Content-Type", "application/json")
     json.NewEncoder(w).Encode(map[string]string{
-        "message": "Hello from Go Functions on EdgeOne Pages!",
+        "message": "Hello from Go Functions on EdgeOne Makers!",
     })
 }
 ```
@@ -95,7 +95,7 @@ func main() {
     {
         v1.GET("/hello", func(c *gin.Context) {
             c.JSON(http.StatusOK, gin.H{
-                "message": "Hello from Gin on EdgeOne Pages!",
+                "message": "Hello from Gin on EdgeOne Makers!",
             })
         })
 
@@ -153,7 +153,7 @@ func main() {
 ```
 cloud-functions/
 ├── index.go
-├── hello-pages.go
+├── hello-makers.go
 ├── helloworld.go
 ├── api/
 │   ├── users/
@@ -168,7 +168,7 @@ cloud-functions/
 | File path | Route |
 |-----------|-------|
 | `cloud-functions/index.go` | `example.com/` |
-| `cloud-functions/hello-pages.go` | `example.com/hello-pages` |
+| `cloud-functions/hello-makers.go` | `example.com/hello-makers` |
 | `cloud-functions/api/users/list.go` | `example.com/api/users/list` |
 | `cloud-functions/api/users/[id].go` | `example.com/api/users/:id` |
 | `cloud-functions/api/[[default]].go` | `example.com/api/*` (catch-all) |
@@ -192,13 +192,12 @@ cloud-functions/
 
 ## Local Development
 
-Prerequisites: Go installed locally.
+This MCP does not use the EdgeOne CLI, and Cloud Functions have no local dev server here. Verify changes on a preview deployment:
 
-```bash
-npm install -g edgeone          # Install CLI
-edgeone pages dev               # Start local dev server
-# Push to remote repo to deploy
-```
+1. Call the `deploy` tool with `target: "preview"` and the project files in `source` (`type: "inline"`).
+2. Open the returned preview `url` and call the function path, for example `GET /api/data`.
+   Go does not need to be installed locally: the platform builds the `go.mod` project automatically. A local Go toolchain is only needed for running unit tests.
+3. If the deployment fails, read the build log address returned by `get_deployment_log`.
 
 ## Limits
 

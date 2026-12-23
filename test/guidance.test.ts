@@ -1,8 +1,9 @@
+import { readFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_DOCS_API_BASE } from "../src/config.js";
-import { GUIDE_SKILLS } from "../src/guidance.generated.js";
-import { GUIDE_RESOURCE_PREFIX, searchGuidance, tokenizeGuidanceQuery } from "../src/guidance.js";
+import { GUIDE_SKILLS } from "../src/guidance.js";
+import { GUIDE_RESOURCE_PREFIX, searchGuidance, tokenizeGuidanceQuery, type GuideSection } from "../src/guidance.js";
 import { handleRequest } from "../src/server.js";
 import { ENV, ZONES_PAYLOAD, callTool, mockFetch, mcpRequest } from "./helpers.js";
 
@@ -48,9 +49,7 @@ describe("search_guidance：skill 检索", () => {
   it("生成的索引覆盖 skills/ 下的全部 skill，且每个都有章节", () => {
     expect(GUIDE_SKILLS.map((skill) => skill.name).sort()).toEqual([
       "edge-functions",
-      "edgeone-cli",
-      "edgeone-pages",
-      "edgeone-pages-deploy",
+      "getting-started",
       "go-functions",
       "kv-storage",
       "middleware",
@@ -59,7 +58,7 @@ describe("search_guidance：skill 检索", () => {
       "recipes",
       "troubleshooting",
     ]);
-    expect(GUIDE_SKILLS.reduce((sum, skill) => sum + skill.en.sections.length, 0)).toBe(85);
+    expect(GUIDE_SKILLS.reduce((sum, skill) => sum + skill.en.sections.length, 0)).toBe(78);
     for (const skill of GUIDE_SKILLS) {
       expect(skill.en.sections.length, skill.name).toBeGreaterThan(0);
       expect(skill.en.content, skill.name).not.toMatch(/^---/);
@@ -68,7 +67,32 @@ describe("search_guidance：skill 检索", () => {
       expect(skill.zh!.sections.length, skill.name).toBe(skill.en.sections.length);
       expect(skill.zh!.content, skill.name).not.toMatch(/^---/);
       expect(skill.zh!.content, skill.name).toMatch(/[\u3400-\u9fff]/);
+      // 本服务不依赖 CLI：内置文本不能让模型去安装 CLI 或启动本地开发服务器。
+      for (const text of [skill.en.content, skill.zh!.content]) {
+        expect(text, skill.name).not.toMatch(/npm install -g|\bmakers (dev|link|login|init|env)\b|Install CLI/);
+      }
     }
+  });
+
+  it("生成文件经过 EdgeOne CLI 打包时的文本替换后，skill 文本不变", async () => {
+    // CLI 打包云函数时会对整份产物做下面这组纯文本替换（见 ef-dev-tools 的 tef-cli），不区分代码和字符串。
+    // skill 示例代码里的 `export function`、`export default` 曾因此在线上被改写，所以生成文件里的文本必须是压缩后的 base64。
+    const source = await readFile(new URL("../src/guidance.generated.ts", import.meta.url), "utf8");
+    const packedTexts = (text: string) => [...text.matchAll(/"(?:en|zh)": "([A-Za-z0-9+/=]+)"/g)].map((match) => match[1]!);
+    expect(packedTexts(source)).toHaveLength(GUIDE_SKILLS.length * 2);
+
+    const rebuilt = source
+      .replace(/export (async )?function/g, "$1function")
+      .replace(/export const/g, "const")
+      .replace(/export let/g, "let")
+      .replace(/export var/g, "var")
+      .replace(/export default/g, "");
+    expect(packedTexts(rebuilt)).toEqual(packedTexts(source));
+
+    const node = GUIDE_SKILLS.find((skill) => skill.name === "node-functions")!;
+    expect(node.en.content).toContain("export function onRequestGet(context) {");
+    expect(node.en.content).toContain("export default app;");
+    expect(node.zh!.content).toContain("export function onRequestGet(context) {");
   });
 
   it("分词：英文保留整词和连字符拆开的部分，中文按两字切分并去掉虚词", () => {
@@ -136,15 +160,25 @@ describe("search_guidance：skill 检索", () => {
     expect(skillNames(items)).not.toContain("edge-functions");
   });
 
-  it("topic 只保留该主题和通用 skill", async () => {
+  it("topic 只保留该主题和通用 skill；部署相关的问题落到入门 skill", async () => {
     const query = "部署项目到 EdgeOne Pages";
     const all = skillNames((await searchGuidance({ query })).items);
-    expect(all).toContain("edgeone-pages-deploy");
+    expect(all).toContain("getting-started");
 
+    // 入门 skill 属于 deployment 主题，指定其它主题时同样被排除；通用 skill（示例、排错）不受限。
     const names = skillNames((await searchGuidance({ query, topic: "kv-storage" })).items);
-    expect(names).toContain("edgeone-pages");
-    expect(names).not.toContain("edgeone-pages-deploy");
-    expect(names).not.toContain("edgeone-cli");
+    expect(names).not.toContain("getting-started");
+    expect(names).not.toContain("node-functions");
+    const cli = await searchGuidance({ query: "edgeone cli login", topic: "deployment" });
+    expect(skillNames(cli.items)).toContain("getting-started");
+  });
+
+  it("关于授权、创建项目、环境变量的问题由入门 skill 回答", async () => {
+    for (const query of ["怎么创建项目", "环境变量怎么设置", "怎么回滚到上一个版本"]) {
+      const result = await searchGuidance({ query });
+      expect(result.source, query).toBe("skill");
+      expect(result.items[0], query).toMatchObject({ skill: "getting-started", language: "zh" });
+    }
   });
 
   it("limit 限制条数，被丢掉的候选记为 truncated", async () => {
@@ -157,11 +191,35 @@ describe("search_guidance：skill 检索", () => {
   });
 
   it("总篇幅有预算：超出时截断最后一条并标记 truncated", async () => {
+    // 现有内容最宽的查询也到不了 16000 字符，临时给三个 skill 各加两个长章节来触发上限，测完还原。
+    const added: { en: GuideSection[]; zh: GuideSection[] }[] = [];
+    const long = "budget ".repeat(600).trim();
+    for (const skill of GUIDE_SKILLS.filter((item) => ["node-functions", "python-functions", "go-functions"].includes(item.name))) {
+      const en = ["Budget one", "Budget two"].map((heading) => ({ heading, text: long }));
+      const zh = en.map((section) => ({ ...section, text: `${section.text} 预算` }));
+      skill.en.sections.push(...en);
+      skill.zh!.sections.push(...zh);
+      added.push({ en, zh });
+    }
+    try {
+      const result = await searchGuidance({ query: "node function python function go function budget", limit: 10 });
+      expect(result.items.length).toBeGreaterThan(4);
+      expect(result.items.length).toBeLessThanOrEqual(6);
+      expect(result.items.reduce((sum, item) => sum + item.content.length, 0)).toBeLessThanOrEqual(16000);
+      expect(result.items.at(-1)!.content).toContain("内容已截断");
+      expect(result.truncated).toBe(true);
+    } finally {
+      for (const { en, zh } of added.reverse()) {
+        GUIDE_SKILLS.find((skill) => skill.en.sections.at(-1) === en.at(-1))!.en.sections.splice(-en.length);
+        GUIDE_SKILLS.find((skill) => skill.zh!.sections.at(-1) === zh.at(-1))!.zh!.sections.splice(-zh.length);
+      }
+    }
+  });
+
+  it("现有内容在最宽的查询下也不会超出条数和篇幅上限", async () => {
     const result = await searchGuidance({ query: BROAD_QUERY, limit: 10 });
-    expect(result.items).toHaveLength(10);
+    expect(result.items.length).toBeLessThanOrEqual(10);
     expect(result.items.reduce((sum, item) => sum + item.content.length, 0)).toBeLessThanOrEqual(16000);
-    expect(result.items.at(-1)!.content).toContain("内容已截断");
-    expect(result.truncated).toBe(true);
   });
 });
 
@@ -279,6 +337,7 @@ describe("search_guidance：MCP 接入", () => {
     ["query 去掉空白后为空", { query: "   " }],
     ["query 超过 500 字符", { query: "a".repeat(501) }],
     ["topic 不在枚举内", { query: "kv", topic: "agent" }],
+    ["topic 为已移除的 cli", { query: "kv", topic: "cli" }],
     ["limit 超过 10", { query: "kv", limit: 11 }],
     ["language 不合法", { query: "kv", language: "ja" }],
   ])(`参数不合法（%s）时被 SDK 的参数校验拦下，不执行工具，也不调用文档接口`, async (_name, args) => {
