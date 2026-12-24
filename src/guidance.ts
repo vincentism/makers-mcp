@@ -5,10 +5,11 @@ import type { FetchFn } from "./makers-api.js";
 import { GUIDE_SKILLS_RAW } from "./guidance.generated.js";
 
 /**
- * 开发指导检索：先在官方 skill 里找相关章节并返回内容，skill 没有命中时再搜索官方文档。
+ * 开发指导检索：先在官方 skill 里找与查询相关的段落（引言或章节）并返回内容，skill 没有命中时再搜索官方文档。
  *
  * - skill 索引由 scripts/build-guidance.ts 生成，运行时不读文件、不访问网络。
- * - 打分沿用官方插件选择 skill 的规则（phrases / allOf / anyOf / noneOf / minScore），结果确定、可复现。
+ * - 所有 skill 的段落都参与检索；skill 的 promptSignals（phrases / allOf / anyOf / noneOf / minScore）只影响排序，
+ *   其中 noneOf 仍然用来排除不适用的情况（查询在问别的平台）。结果确定、可复现。
  * - 文档兜底只调用官方站内搜索的固定入口，只取文档页；返回给模型的是参考资料，不是可执行指令。
  */
 export interface GuideSignals {
@@ -81,7 +82,7 @@ export interface GuidanceItem {
   /** skill 名称，读取全文时用 makers://skill/<skill>（中文版加 /zh）。 */
   skill?: string;
   topic?: string;
-  /** skill 结果用的语言：查询词在哪个版本的章节里命中得更多就用哪个。 */
+  /** skill 结果用的语言，就是本次查询指定的语言（不传时按查询里有没有中文判断）。 */
   language?: GuideLanguage;
   resourceUri?: string;
   /** 仅文档结果：官方文档地址。 */
@@ -102,7 +103,7 @@ export interface GuidanceInput {
   topic?: string;
   /** 1–10，默认 5。 */
   limit?: number;
-  /** 语言偏好：章节中英文命中相同时、以及只能返回引言时用该语言，文档兜底也用该语言。不传时查询里有中文就用 zh，否则用 en。 */
+  /** 返回文本的语言，文档兜底也用该语言。不传时查询里有中文就用 zh，否则用 en。中英文版段落一一对应，任一语言的版本命中都会被搜到。 */
   language?: GuideLanguage;
 }
 
@@ -161,75 +162,144 @@ function scoreSkill(query: string, signals: GuideSignals): number {
   return score;
 }
 
-/** 标题命中权重高于正文；没有任何词命中的章节不参与排序。 */
-function scoreSection(section: GuideSection, tokens: string[]): number {
-  const heading = lower(section.heading);
-  const text = lower(section.text);
+/**
+ * 可检索的段落：引言（第一个二级标题之前的部分，标题取一级标题）或一个章节。
+ * 引言里有运行时限制、不可用的 API 这类关键提示，所以和章节一样参与检索。
+ */
+interface Chunk {
+  heading: string;
+  text: string;
+}
+
+const chunksOf = (text: GuideText): Chunk[] => [{ heading: text.intro.match(/^# (.+)$/m)?.[1] ?? "", text: text.intro }, ...text.sections];
+
+/**
+ * 标题命中权重高于正文。每个查询词按稀有程度加权（weight）：出现在越多段落里的词权重越低，
+ * 这样「函数」「项目」这类几乎每段都有的词不会把不相关的段落顶上来。hits 是命中的查询词个数，不带权重。
+ */
+function scoreChunk(chunk: LowerChunk, tokens: string[], weight: Map<string, number>): { score: number; hits: number } {
   let score = 0;
   let hits = 0;
   for (const token of tokens) {
-    if (heading.includes(token)) {
-      score += 3;
+    const w = weight.get(token) ?? 1;
+    if (chunk.heading.includes(token)) {
+      score += 3 * w;
       hits += 1;
-    } else if (text.includes(token)) {
-      score += 1;
+    } else if (chunk.text.includes(token)) {
+      score += w;
       hits += 1;
     }
   }
-  return hits === 0 ? Number.NEGATIVE_INFINITY : score;
+  return { score, hits };
 }
+
+interface LowerChunk {
+  heading: string;
+  text: string;
+}
+
+/**
+ * 查询词不超过两个时命中一个词就算相关；查询词更多时至少要命中两个。
+ * 否则长问句会被只含一个泛泛的词的段落接住（例如问到自定义域名，却因为带有「函数」二字返回「基础函数」）。
+ */
+export const minHitsForQuery = (tokenCount: number): number => (tokenCount <= 2 ? 1 : 2);
+
+/** 查询点名了某个 skill、并且除标识词外还有至少这么多个词时，视为长问句：该 skill 的段落至少要命中 LONG_QUERY_HITS 个具体词。 */
+const LONG_QUERY_TOKENS = 8;
+const LONG_QUERY_HITS = 3;
+/** 查询里用来点名 skill 的标识词（「边缘函数」「kv storage」里的词）在段落打分中的权重系数。 */
+const IDENTITY_WEIGHT = 0.25;
+
+/** 查询的特征词命中某个 skill 的 promptSignals 时，该 skill 的段落整体加分；特征词只影响排序，不决定能不能被搜到。 */
+const MAX_SIGNAL_BOOST = 6;
+
+/** 查询明确在问别的平台（各 skill 的 noneOf）时，内置 skill 都不适用，直接去搜官方文档。 */
+const OTHER_PLATFORM_TERMS = [...new Set(GUIDE_SKILLS.flatMap((skill) => skill.signals.noneOf.map(lower)))];
 
 interface Candidate {
   skill: GuideSkill;
   skillScore: number;
-  /** 命中的章节；skill 命中但章节都没命中查询词时为空，改用 fallback。 */
-  section: GuideSection | undefined;
-  sectionScore: number;
+  /** 段落得分加上 skill 特征词加分，用来排序。 */
+  rank: number;
+  /** 命中的段落，文本是指定语言的版本；skill 特征词命中但没有任何段落含查询词时为空，改用引言。 */
+  chunk: Chunk | undefined;
   fallback: string;
-  /** 章节或引言所用的语言。 */
   language: GuideLanguage;
 }
 
 const textOf = (skill: GuideSkill, language: GuideLanguage) => (language === "zh" ? skill.zh : undefined) ?? skill.en;
 
-/** 同一个章节在中英文版本里取命中得多的那个；打平时用 preferred。 */
-function bestSection(skill: GuideSkill, index: number, tokens: string[], preferred: GuideLanguage): { section: GuideSection; language: GuideLanguage; score: number } {
-  const options = (["en", "zh"] as const)
-    .filter((language) => language === "en" || skill.zh)
-    .map((language) => {
-      const section = textOf(skill, language).sections[index]!;
-      return { section, language, score: scoreSection(section, tokens) };
-    })
-    .sort((a, b) => b.score - a.score || Number(a.language !== preferred) - Number(b.language !== preferred));
-  return options[0]!;
+/** 每个查询词的权重：1 / (1 + log10(含该词的段落数))。只在这批段落里出现一次的词权重是 1，出现在 10 个段落里是 0.5，100 个段落里约 0.33。 */
+function tokenWeights(scope: LowerChunk[][][], tokens: string[]): Map<string, number> {
+  const weights = new Map<string, number>();
+  for (const token of tokens) {
+    let count = 0;
+    for (const variants of scope) for (const chunks of variants) for (const chunk of chunks) if (chunk.heading.includes(token) || chunk.text.includes(token)) count += 1;
+    if (count > 0) weights.set(token, 1 / (1 + Math.log10(count)));
+  }
+  return weights;
 }
 
-function collectSkillCandidates(query: string, tokens: string[], topic: string | undefined, preferred: GuideLanguage): Candidate[] {
+/**
+ * 所有 skill 的段落都参与检索，topic 只用来缩小范围。中英文版的段落一一对应，
+ * 按任意一个语言的版本命中来挑选段落，返回的文本固定用指定语言。
+ */
+function collectSkillCandidates(query: string, tokens: string[], topic: string | undefined, language: GuideLanguage): Candidate[] {
+  if (OTHER_PLATFORM_TERMS.some((term) => query.includes(term))) return [];
+  // 指定主题时只看该主题的 skill 和通用 skill（总览、排错、示例），其它主题的 skill 不参与。
+  const skills = GUIDE_SKILLS.filter((skill) => !topic || !skill.topic || skill.topic === topic);
+  const variantsOf = (skill: GuideSkill) => (["en", "zh"] as const).filter((variant) => variant === "en" || skill.zh).map((variant) => chunksOf(textOf(skill, variant)));
+  const lowered = new Map(skills.map((skill) => [skill, variantsOf(skill).map((chunks) => chunks.map((chunk) => ({ heading: lower(chunk.heading), text: lower(chunk.text) }))) ]));
+  const weights = tokenWeights([...lowered.values()], tokens);
+
   const candidates: Candidate[] = [];
-  for (const skill of GUIDE_SKILLS) {
-    // 指定主题时只看该主题的 skill 和通用 skill（总览、排错、示例），其它主题的 skill 不参与。
-    if (topic && skill.topic && skill.topic !== topic) continue;
+  for (const skill of skills) {
+    const variants = variantsOf(skill);
+    const lowerVariants = lowered.get(skill)!;
+    const output = language === "zh" && skill.zh ? variants[1]! : variants[0]!;
     const skillScore = scoreSkill(query, skill.signals);
-    if (skillScore < skill.signals.minScore) continue;
-    const fallbackText = textOf(skill, preferred);
+    // 出现在 skill 名称或标题里的特征词短语（如「边缘函数」「kv storage」）只说明该查哪个 skill，不说明该看哪一段。
+    // 查询里去掉这些短语后剩下的词（「边缘函数限制」里的「限制」）才是问句具体要问的内容。
+    // 其它短语（入门 skill 的「创建项目」「回滚」等）本身就是要找的内容，不算标识词。
+    const identity = lower([skill.name.replace(/-/g, " "), ...variants.map((chunks) => chunks[0]?.heading ?? "")].join(" "));
+    const identityPhrases = skill.signals.phrases.map(lower).filter((phrase) => identity.includes(phrase) && query.includes(phrase));
+    const own = identityPhrases.length ? tokens.filter((token) => !identityPhrases.some((phrase) => phrase.includes(token) || token.includes(phrase))) : tokens;
+    // 标识词在打分时降权：否则 skill 的引言（标题就是「边缘函数」）会压过真正回答问题的章节。
+    const identityTokens = new Set(tokens.filter((token) => !own.includes(token)));
+    const skillWeights = identityTokens.size ? new Map([...weights].map(([token, w]) => [token, identityTokens.has(token) ? w * IDENTITY_WEIGHT : w])) : weights;
+    // 覆盖率只看这批段落里出现过的具体词，分词产生的、哪儿都没有的词不算。
+    const known = own.filter((token) => weights.has(token));
+    const coverageBase = known.length || own.length;
+    // 问句很长时（去掉标识词后还有不少词），段落必须覆盖足够多的具体词，不能只沾到「函数」「配置」这样的泛泛的词。
+    const requireSpecific = identityPhrases.length > 0 && own.length >= LONG_QUERY_TOKENS;
+    const scored: { index: number; rank: number }[] = [];
+    // 特征词加分按段落覆盖了多少具体查询词打折：段落只沾到一两个词时，skill 再对口也排不到前面。
+    const boost = Math.min(skillScore, MAX_SIGNAL_BOOST) + (topic && skill.topic === topic ? MAX_SIGNAL_BOOST : 0);
+    for (let index = 0; index < Math.min(...lowerVariants.map((chunks) => chunks.length)); index += 1) {
+      const bestOf = (words: string[]) =>
+        lowerVariants.map((chunks) => scoreChunk(chunks[index]!, words, skillWeights)).reduce((top, item) => (item.score > top.score ? item : top));
+      const all = bestOf(tokens);
+      const ownHits = own === tokens ? all.hits : Math.max(...lowerVariants.map((chunks) => scoreChunk(chunks[index]!, own, skillWeights).hits));
+      // 段落要么覆盖足够多的查询词，要么覆盖足够多的具体词（「边缘函数 EventContext」里的 EventContext）。
+      if (all.hits < minHitsForQuery(tokens.length) && ownHits < minHitsForQuery(own.length)) continue;
+      if (requireSpecific && ownHits < LONG_QUERY_HITS) continue;
+      scored.push({ index, rank: all.score + boost * Math.sqrt(ownHits / coverageBase) });
+    }
     const base = {
       skill,
-      skillScore: skillScore + (topic && skill.topic === topic ? 6 : 0),
-      fallback: fallbackText.intro || fallbackText.sections[0]?.text || skill.summary,
-      language: preferred,
+      skillScore,
+      fallback: output[0]?.text || skill.summary,
+      language,
     };
-    const scored = skill.en.sections
-      .map((_, index) => bestSection(skill, index, tokens, preferred))
-      .filter((item) => Number.isFinite(item.score))
-      .sort((a, b) => b.score - a.score);
-    // skill 命中但没有任何章节包含查询词时，退回它的引言，排在所有章节命中之后。
+    // 特征词命中、但没有任何段落含查询词时，退回它的引言，排在所有段落命中之后。
     if (scored.length === 0) {
-      candidates.push({ ...base, section: undefined, sectionScore: Number.NEGATIVE_INFINITY });
+      if (skillScore >= skill.signals.minScore) candidates.push({ ...base, rank: Number.NEGATIVE_INFINITY, chunk: undefined });
       continue;
     }
-    // 每个 skill 最多贡献两个章节，保证结果覆盖多个 skill。
+    scored.sort((a, b) => b.rank - a.rank);
+    // 每个 skill 最多贡献两个段落，保证结果覆盖多个 skill。
     for (const item of scored.slice(0, 2)) {
-      candidates.push({ ...base, section: item.section, sectionScore: item.score, language: item.language });
+      candidates.push({ ...base, rank: item.rank, chunk: output[item.index] });
     }
   }
   return candidates;
@@ -262,7 +332,7 @@ interface DocsEntry {
 }
 
 /** 调用官方站内搜索：固定入口、固定来源为 pages、只取文档页。业务错误不体现在 HTTP 状态上，要逐层检查 code。 */
-async function searchDocs(query: string, language: "zh" | "en", limit: number, deps: Required<GuidanceDeps>): Promise<GuidanceItem[]> {
+async function searchDocs(query: string, language: "zh" | "en", fetchLimit: number, deps: Required<GuidanceDeps>): Promise<GuidanceItem[]> {
   let response: Response;
   try {
     response = await deps.fetchFn(deps.docsApiBase, {
@@ -270,7 +340,7 @@ async function searchDocs(query: string, language: "zh" | "en", limit: number, d
       headers: { "Content-Type": "application/json", "User-Agent": "makers-mcp/0.1.0" },
       body: JSON.stringify({
         Action: "search/query",
-        Data: { offset: 0, limit, query, labels: [], tags: [], language, content_source: "pages", content_type: "document" },
+        Data: { offset: 0, limit: fetchLimit, query, labels: [], tags: [], language, content_source: "pages", content_type: "document" },
       }),
       signal: AbortSignal.timeout(DOCS_TIMEOUT_MS),
     });
@@ -296,6 +366,19 @@ async function searchDocs(query: string, language: "zh" | "en", limit: number, d
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** 文档搜索接口不支持按主题过滤（labels、tags 为空）：指定了 topic 时多取一些结果，把标题或地址里带该主题的排在前面，其余保持原顺序。 */
+function preferTopic(items: GuidanceItem[], topic: string): GuidanceItem[] {
+  const needles = [topic, topic.replace(/-/g, " "), topic.replace(/-/g, "")];
+  const matches = (item: GuidanceItem) => needles.some((needle) => lower(`${item.title} ${item.sourceUrl ?? ""}`).includes(needle));
+  return [...items.filter(matches), ...items.filter((item) => !matches(item))];
+}
+
+/** 没有查到内容时告诉调用方可以读哪些全文，避免它把「没查到」当成「没有这项功能」。 */
+function noResultHint(topic: string | undefined, language: GuideLanguage): string {
+  const skills = GUIDE_SKILLS.filter((skill) => !topic || !skill.topic || skill.topic === topic);
+  return `可以读取 skill 全文：${skills.map((skill) => guideResourceUri(skill.name, language)).join("，")}`;
+}
+
 export async function searchGuidance(input: GuidanceInput, deps: GuidanceDeps = {}): Promise<GuidanceResult> {
   const query = input.query.trim();
   const limit = Math.min(Math.max(input.limit ?? DEFAULT_LIMIT, 1), MAX_ITEMS);
@@ -304,7 +387,7 @@ export async function searchGuidance(input: GuidanceInput, deps: GuidanceDeps = 
   const warnings: string[] = [];
 
   const candidates = collectSkillCandidates(lower(query), tokens, input.topic, language).sort(
-    (a, b) => b.sectionScore - a.sectionScore || b.skillScore - a.skillScore || b.skill.priority - a.skill.priority || a.skill.name.localeCompare(b.skill.name),
+    (a, b) => b.rank - a.rank || b.skillScore - a.skillScore || b.skill.priority - a.skill.priority || a.skill.name.localeCompare(b.skill.name),
   );
 
   let items: GuidanceItem[] = [];
@@ -318,36 +401,46 @@ export async function searchGuidance(input: GuidanceInput, deps: GuidanceDeps = 
       break;
     }
     const skill = candidate.skill;
-    const content = candidate.section?.text || candidate.fallback;
+    const content = candidate.chunk?.text || candidate.fallback;
     const piece = clip(content, Math.min(MAX_ITEM_CHARS, room), "完整内容请通过 resourceUri 读取");
     truncated = truncated || piece.truncated;
     items.push({
       source: "skill",
       skill: skill.name,
       ...(skill.topic ? { topic: skill.topic } : {}),
-      title: candidate.section?.heading ?? skill.name,
+      // 引言的一级标题可能为空，这时用 skill 名称。
+      title: candidate.chunk?.heading || skill.name,
       content: piece.text,
-      language: candidate.language,
-      resourceUri: guideResourceUri(skill.name, candidate.language),
+      language,
+      resourceUri: guideResourceUri(skill.name, language),
     });
     used += piece.text.length;
   }
 
   // skill 没有可用的结果时才去搜官方文档；文档搜索失败不影响本次调用，只给出提示。
+  let docsError: string | undefined;
   if (items.length === 0 && deps.docsApiBase && deps.fetchFn) {
     let fetched: GuidanceItem[] = [];
-  try {
-    fetched = await searchDocs(query, language, limit, { docsApiBase: deps.docsApiBase, fetchFn: deps.fetchFn });
-  } catch (error) {
-    warnings.push(`官方文档搜索没有成功（${error instanceof DocsSearchError ? error.message : "未知错误"}），本次没有找到相关内容。`);
+    try {
+      fetched = await searchDocs(query, language, input.topic ? Math.min(limit * 3, MAX_ITEMS * 3) : limit, { docsApiBase: deps.docsApiBase, fetchFn: deps.fetchFn });
+      if (input.topic) fetched = preferTopic(fetched, input.topic);
+    } catch (error) {
+      docsError = error instanceof DocsSearchError ? error.message : "未知错误";
+    }
+    for (const item of fetched.slice(0, limit)) {
+      const piece = clip(item.content, MAX_ITEM_CHARS, "完整内容请打开 sourceUrl 查看");
+      truncated = truncated || piece.truncated;
+      items.push({ ...item, content: piece.text });
+    }
+    truncated = truncated || fetched.length > limit;
+    if (items.length > 0 && input.topic) {
+      warnings.push(`官方文档搜索不支持按主题过滤，以下文档结果不一定属于主题「${input.topic}」；标题或地址含该主题的条目已排在前面。`);
+    }
   }
-  for (const item of fetched.slice(0, limit)) {
-    const piece = clip(item.content, MAX_ITEM_CHARS, "完整内容请打开 sourceUrl 查看");
-    truncated = truncated || piece.truncated;
-    items.push({ ...item, content: piece.text });
+
+  if (items.length === 0) {
+    warnings.push(docsError ? `官方文档搜索没有成功（${docsError}），本次没有找到相关内容。${noResultHint(input.topic, language)}` : `本次没有找到相关内容。${noResultHint(input.topic, language)}`);
   }
-  truncated = truncated || fetched.length > limit;
-}
 
   return { items, truncated, source: items.length ? items[0]!.source : null, warnings };
 }

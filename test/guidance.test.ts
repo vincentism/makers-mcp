@@ -107,9 +107,10 @@ describe("search_guidance：skill 检索", () => {
     const result = await searchGuidance({ query: KV_QUERY }, { docsApiBase: DOCS_URL, fetchFn: docs.fetchFn });
 
     expect(result.source).toBe("skill");
-    expect(result.truncated).toBe(false);
+    // 其它 skill 里讲到 KV 的段落也会被搜到，默认 5 条装不下。
+    expect(result.truncated).toBe(true);
     expect(result.warnings).toEqual([]);
-    expect(skillNames(result.items)).toEqual(["kv-storage", "kv-storage"]);
+    expect(skillNames(result.items)[0]).toBe("kv-storage");
     expect(result.items[0]).toMatchObject({
       source: "skill",
       skill: "kv-storage",
@@ -130,16 +131,35 @@ describe("search_guidance：skill 检索", () => {
     expect(items[0]!.title).not.toBe("Production Deployment");
   });
 
-  it("中文查询返回中文版章节，英文查询返回英文版", async () => {
+  it("返回文本的语言由查询语言决定：中文查询返回中文版段落，英文查询返回英文版段落", async () => {
+    const zhTexts = new Set(GUIDE_SKILLS.flatMap((skill) => [skill.zh!.intro, ...skill.zh!.sections.map((section) => section.text)]));
+    const enTexts = new Set(GUIDE_SKILLS.flatMap((skill) => [skill.en.intro, ...skill.en.sections.map((section) => section.text)]));
     const zh = await searchGuidance({ query: "中间件怎么做重定向" });
     expect(skillNames(zh.items)).toContain("middleware");
+    expect(zh.items.length).toBeGreaterThan(0);
     for (const item of zh.items) {
       expect(item).toMatchObject({ language: "zh", resourceUri: `makers://skill/${item.skill}/zh` });
-      // 标题可能本身就是英文术语（如 Context API），只要求正文是中文。
-      expect(item.content).toMatch(/[\u3400-\u9fff]/);
+      // 正文就是该 skill 中文版里的段落（有的段落只有代码，不含中文）。
+      expect(zhTexts.has(item.content), `${item.skill} ${item.title}`).toBe(true);
     }
-    for (const item of (await searchGuidance({ query: KV_QUERY })).items) {
+    const en = await searchGuidance({ query: KV_QUERY });
+    for (const item of en.items) {
       expect(item).toMatchObject({ language: "en", resourceUri: `makers://skill/${item.skill}` });
+      expect(enTexts.has(item.content), `${item.skill} ${item.title}`).toBe(true);
+    }
+  });
+
+  it("指定 language 时，同一个查询返回同一批段落，只换语言", async () => {
+    const zh = await searchGuidance({ query: "中间件重定向", language: "zh" });
+    const en = await searchGuidance({ query: "中间件重定向", language: "en" });
+    expect(zh.items.length).toBeGreaterThan(0);
+    expect(en.items.map((item) => item.skill)).toEqual(zh.items.map((item) => item.skill));
+    for (const [index, item] of en.items.entries()) {
+      expect(item.language).toBe("en");
+      // 中英文版的段落一一对应，所以两条结果在各自版本里是同一段。
+      expect(GUIDE_SKILLS.find((skill) => skill.name === item.skill)!.en.sections.findIndex((section) => section.text === item.content)).toBe(
+        GUIDE_SKILLS.find((skill) => skill.name === item.skill)!.zh!.sections.findIndex((section) => section.text === zh.items[index]!.content),
+      );
     }
   });
 
@@ -150,9 +170,57 @@ describe("search_guidance：skill 检索", () => {
     for (const name of new Set(names)) expect(names.filter((value) => value === name).length, name).toBeLessThanOrEqual(2);
   });
 
-  it("没有任何 skill 命中时不返回结果，也不编造", async () => {
+  it("没有任何 skill 命中时不返回结果，也不编造，并提示可以读取的全文", async () => {
     const result = await searchGuidance({ query: NO_HIT_QUERY });
-    expect(result).toEqual({ items: [], truncated: false, source: null, warnings: [] });
+    expect(result).toMatchObject({ items: [], truncated: false, source: null });
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]).toContain("没有找到相关内容");
+    for (const skill of GUIDE_SKILLS) expect(result.warnings[0]).toContain(`makers://skill/${skill.name}`);
+
+    const scoped = await searchGuidance({ query: NO_HIT_QUERY, topic: "kv-storage", language: "en" });
+    expect(scoped.warnings[0]).toContain("makers://skill/kv-storage");
+    expect(scoped.warnings[0]).not.toContain("makers://skill/node-functions");
+  });
+
+  it("查询在问别的平台时不用内置 skill 回答", async () => {
+    const result = await searchGuidance({ query: "vercel edge functions" });
+    expect(result.items).toEqual([]);
+  });
+
+  it("查询词不含 skill 的特征词时也能搜到对应章节", async () => {
+    // 以前查询必须先命中 skill 的 promptSignals 才会搜它的章节，EventContext、Limits 这类具体名词因此搜不到。
+    const context = await searchGuidance({ query: "EventContext" });
+    expect(context.items[0]).toMatchObject({ skill: "edge-functions", title: "EventContext object", language: "en" });
+    expect(context.items.map((item) => item.skill)).toContain("node-functions");
+
+    for (const [language, heading] of [["zh", "限制"], ["en", "Limits"]] as const) {
+      const limits = await searchGuidance({ query: language === "zh" ? "限制" : "Limits", language });
+      expect(limits.items.length).toBeGreaterThanOrEqual(4);
+      for (const item of limits.items) expect(item, item.skill ?? "").toMatchObject({ language, title: expect.stringContaining(heading) });
+    }
+  });
+
+  it("引言参与检索：运行时提示能被搜到", async () => {
+    const edge = GUIDE_SKILLS.find((skill) => skill.name === "edge-functions")!;
+    const result = await searchGuidance({ query: "Response.json" });
+    expect(result.items[0]).toMatchObject({ skill: "edge-functions", title: "Edge Functions", language: "en" });
+    expect(result.items[0]!.content).toBe(edge.en.intro);
+    expect(result.items[0]!.content).toContain("Response.json()");
+  });
+
+  it("查询点名了 skill 时，返回回答具体问题的章节，而不是引言", async () => {
+    const limits = await searchGuidance({ query: "边缘函数限制" });
+    expect(limits.items[0]).toMatchObject({ skill: "edge-functions", title: "限制", language: "zh" });
+    const context = await searchGuidance({ query: "边缘函数 EventContext" });
+    expect(context.items[0]).toMatchObject({ skill: "edge-functions", title: "EventContext 对象" });
+  });
+
+  it("长问句不会被只含泛泛词语的段落接住", async () => {
+    const { items } = await searchGuidance({ query: "怎么给边缘函数配置自定义域名并绑定证书" });
+    expect(items.length).toBeGreaterThan(0);
+    // 「函数」「配置」在边缘函数 skill 里到处都有，但这个 skill 并没有回答自定义域名和证书的问题。
+    expect(items[0]!.skill).not.toBe("edge-functions");
+    for (const item of items.slice(0, 2)) expect(`${item.title}${item.content}`).toMatch(/域名|证书|domain|certificate/i);
   });
 
   it("查询提到其它平台（noneOf）时不返回被压制的 skill", async () => {
@@ -183,7 +251,7 @@ describe("search_guidance：skill 检索", () => {
 
   it("limit 限制条数，被丢掉的候选记为 truncated", async () => {
     const full = await searchGuidance({ query: KV_QUERY });
-    expect(full.items).toHaveLength(2);
+    expect(full.items.length).toBeGreaterThan(1);
 
     const limited = await searchGuidance({ query: KV_QUERY, limit: 1 });
     expect(limited.items).toEqual(full.items.slice(0, 1));
@@ -192,8 +260,9 @@ describe("search_guidance：skill 检索", () => {
 
   it("总篇幅有预算：超出时截断最后一条并标记 truncated", async () => {
     // 现有内容最宽的查询也到不了 16000 字符，临时给三个 skill 各加两个长章节来触发上限，测完还原。
+    // 长章节的正文带上查询词，否则按「至少命中两个查询词」的规则不会被选中。
     const added: { en: GuideSection[]; zh: GuideSection[] }[] = [];
-    const long = "budget ".repeat(600).trim();
+    const long = "budget node function python go ".repeat(400).trim();
     for (const skill of GUIDE_SKILLS.filter((item) => ["node-functions", "python-functions", "go-functions"].includes(item.name))) {
       const en = ["Budget one", "Budget two"].map((heading) => ({ heading, text: long }));
       const zh = en.map((section) => ({ ...section, text: `${section.text} 预算` }));
@@ -203,7 +272,8 @@ describe("search_guidance：skill 检索", () => {
     }
     try {
       const result = await searchGuidance({ query: "node function python function go function budget", limit: 10 });
-      expect(result.items.length).toBeGreaterThan(4);
+      // 每条 4000 字符，四条正好用满 16000 的预算。
+      expect(result.items.length).toBeGreaterThanOrEqual(4);
       expect(result.items.length).toBeLessThanOrEqual(6);
       expect(result.items.reduce((sum, item) => sum + item.content.length, 0)).toBeLessThanOrEqual(16000);
       expect(result.items.at(-1)!.content).toContain("内容已截断");
@@ -258,6 +328,25 @@ describe("search_guidance：文档兜底", () => {
     expect(docs.calls.map((init) => (JSON.parse(String(init.body)) as { Data: { language: string } }).Data.language)).toEqual(["zh", "en"]);
   });
 
+  it("指定 topic 时文档结果无法按主题过滤：多取结果、把地址或标题含该主题的排在前面，并给出提示", async () => {
+    const docs = docsFetch(() =>
+      docsOk([
+        entry("https://pages.edgeone.ai/document/billing-faq", "计费", "计费常见问题"),
+        entry("https://pages.edgeone.ai/document/platform-middleware", "平台", "平台请求中间件"),
+        entry("https://pages.edgeone.ai/document/edge-functions", "边缘", "Edge Functions"),
+      ]),
+    );
+    const result = await searchGuidance({ query: NO_HIT_QUERY, topic: "edge-functions", limit: 2 }, { docsApiBase: DOCS_URL, fetchFn: docs.fetchFn });
+
+    // limit 是 2，向文档接口取 3 倍。
+    expect((JSON.parse(String(docs.calls[0]!.body)) as { Data: { limit: number } }).Data.limit).toBe(6);
+    expect(result.source).toBe("docs");
+    expect(result.items.map((item) => item.title)).toEqual(["Edge Functions", "计费常见问题"]);
+    expect(result.truncated).toBe(true);
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]).toContain("edge-functions");
+  });
+
   it("没有配置文档入口时不做兜底", async () => {
     const docs = docsFetch(() => docsOk([entry("https://pages.edgeone.ai/document/x")]));
     const result = await searchGuidance({ query: NO_HIT_QUERY }, { fetchFn: docs.fetchFn });
@@ -297,8 +386,9 @@ describe("search_guidance：MCP 接入", () => {
 
     expect(mock.apiCalls.map((call) => call.body.Action)).toEqual(["DescribePagesAuthorizedZones"]);
     expect(mock.docsCalls).toHaveLength(0);
-    expect(body.result.structuredContent).toMatchObject({ ok: true, warnings: [], data: { source: "skill", truncated: false } });
-    expect(skillNames(body.result.structuredContent.data.items)).toEqual(["kv-storage", "kv-storage"]);
+    // 其它 skill 里讲到 KV 的段落也会被搜到，默认 5 条装不下。
+    expect(body.result.structuredContent).toMatchObject({ ok: true, warnings: [], data: { source: "skill", truncated: true } });
+    expect(skillNames(body.result.structuredContent.data.items)[0]).toBe("kv-storage");
     // data 里不重复 warnings。
     expect(body.result.structuredContent.data).not.toHaveProperty("warnings");
   });
