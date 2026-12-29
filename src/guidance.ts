@@ -68,6 +68,9 @@ export const GUIDE_SKILLS: GuideSkill[] = GUIDE_SKILLS_RAW.map(({ en, zh, ...ski
 export const GUIDE_TOPICS = ["deployment", "edge-functions", "node-functions", "python-functions", "go-functions", "middleware", "kv-storage"] as const;
 export type GuideTopic = (typeof GUIDE_TOPICS)[number];
 
+/** 可以按名称限定的 skill；和注册的全文资源一一对应。 */
+export const GUIDE_SKILL_NAMES = GUIDE_SKILLS.map((skill) => skill.name) as [string, ...string[]];
+
 /** 完整 skill 全文通过 MCP Resources 读取：英文 makers://skill/<name>，中文 makers://skill/<name>/zh。 */
 export const GUIDE_RESOURCE_PREFIX = "makers://skill/";
 
@@ -101,6 +104,8 @@ export interface GuidanceResult {
 export interface GuidanceInput {
   query: string;
   topic?: string;
+  /** 只在该 skill（及它指定的语言版本）里找；由调用方按工具描述里的路由表选定。 */
+  skill?: string;
   /** 1–10，默认 5。 */
   limit?: number;
   /** 返回文本的语言，文档兜底也用该语言。不传时查询里有中文就用 zh，否则用 en。中英文版段落一一对应，任一语言的版本命中都会被搜到。 */
@@ -122,30 +127,52 @@ const MAX_TOTAL_CHARS = 16000;
 const DOCS_TIMEOUT_MS = 8_000;
 /** 剩余预算低于这个数时不再放新条目，避免返回只剩几句话的残片。 */
 const MIN_ITEM_CHARS = 500;
-/** 中文查询里的虚词，不参与章节打分，否则每个章节都会命中。 */
-const CJK_STOPWORDS = new Set(["怎么", "怎样", "如何", "什么", "哪些", "哪个", "可以", "是否", "一下", "一个", "这个", "那个", "时候", "应该", "进行"]);
+/**
+ * 中文查询里不参与打分的词，切分前先整体剔除，避免产生跨词边界的片段（「怎么部署」里的「么部」）。
+ * 除了虚词，还包括「访问」「使用」这类通用动词：它们只出现在少数段落里，会被当成稀有词加权，压过真正要查的名词（「访问 PostgreSQL」）。
+ */
+const CJK_STOPWORDS = new Set([
+  "怎么", "怎样", "如何", "什么", "为什么", "为何", "哪些", "哪个", "能否", "可以", "是否", "一下", "一个", "这个", "那个", "时候", "应该", "进行", "帮我", "请问",
+  "访问", "使用", "调用", "创建", "添加", "删除", "修改", "查看", "获取", "读取", "写入", "实现", "处理", "支持", "开发",
+]);
+const CJK_STOPWORD_RE = new RegExp([...CJK_STOPWORDS].join("|"), "g");
 /** 文档结果只接受官方文档站的文档页；博客、解决方案等即使出现在结果里也不返回。 */
 const DOCS_URL_RE = /^https:\/\/pages\.edgeone\.ai\/document\//;
 const CJK_RE = /[\u3400-\u9fff]/;
 
 const lower = (value: string) => value.toLowerCase();
 
-/** 英文按词、中文按两字切分；连字符的词同时保留整词和拆开的部分（node-functions → node、functions）。 */
+/** 三个字符以内的英文词或数字（go、sse、kv）按整词匹配，否则会命中 google、assert 这类词的中间部分；更长的词和中文仍按子串匹配（deploy 命中 deployment）。 */
+const SHORT_TOKEN_RE = /^[a-z0-9]{1,3}$/;
+const wholeWordRes = new Map<string, RegExp>();
+const hasToken = (text: string, token: string): boolean => {
+  if (!SHORT_TOKEN_RE.test(token)) return text.includes(token);
+  let re = wholeWordRes.get(token);
+  if (!re) wholeWordRes.set(token, (re = new RegExp(`(?<![\\p{L}\\p{N}])${token}(?![\\p{L}\\p{N}])`, "u")));
+  return re.test(text);
+};
+
+/**
+ * 英文按词、中文按两字切分；连字符的词同时保留整词和拆开的部分（node-functions → node、functions）。
+ * 带点的名称（Next.js、Node.js）只保留整体：拆出来的「js」几乎每个段落都有，会让不相关的段落过命中门槛。
+ */
 export function tokenizeGuidanceQuery(query: string): string[] {
   const tokens = new Set<string>();
-  for (const word of lower(query).match(/[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*/gu) ?? []) {
+  for (const word of lower(query).match(/[\p{L}\p{N}]+(?:[-.][\p{L}\p{N}]+)*/gu) ?? []) {
     const parts = word.split("-");
     if (CJK_RE.test(word)) {
       for (const part of parts) {
+        // 原本就是单字的词照常保留；剔除虚词后剩下的单字（「为什么」里的「为」）太泛，不要。
         if (part.length === 1) tokens.add(part);
-        for (let i = 0; i + 2 <= part.length; i += 1) {
-          const bigram = part.slice(i, i + 2);
-          if (!CJK_STOPWORDS.has(bigram)) tokens.add(bigram);
+        for (const piece of part.split(CJK_STOPWORD_RE)) {
+          for (let i = 0; i + 2 <= piece.length; i += 1) tokens.add(piece.slice(i, i + 2));
         }
       }
       continue;
     }
-    if (word.length >= 2) tokens.add(word);
+    if (word.length < 2) continue;
+    tokens.add(word);
+    if (word.includes(".")) continue;
     for (const part of parts) if (part.length >= 2) tokens.add(part);
   }
   return [...tokens];
@@ -182,10 +209,10 @@ function scoreChunk(chunk: LowerChunk, tokens: string[], weight: Map<string, num
   let hits = 0;
   for (const token of tokens) {
     const w = weight.get(token) ?? 1;
-    if (chunk.heading.includes(token)) {
+    if (hasToken(chunk.heading, token)) {
       score += 3 * w;
       hits += 1;
-    } else if (chunk.text.includes(token)) {
+    } else if (hasToken(chunk.text, token)) {
       score += w;
       hits += 1;
     }
@@ -212,6 +239,8 @@ const IDENTITY_WEIGHT = 0.25;
 
 /** 查询的特征词命中某个 skill 的 promptSignals 时，该 skill 的段落整体加分；特征词只影响排序，不决定能不能被搜到。 */
 const MAX_SIGNAL_BOOST = 6;
+/** 权重达到这个值的查询词算稀有词：只出现在一到两个段落里（权重 1 / 0.77；三个段落是 0.68）。 */
+const RARE_WEIGHT = 0.75;
 
 /** 查询明确在问别的平台（各 skill 的 noneOf）时，内置 skill 都不适用，直接去搜官方文档。 */
 const OTHER_PLATFORM_TERMS = [...new Set(GUIDE_SKILLS.flatMap((skill) => skill.signals.noneOf.map(lower)))];
@@ -229,28 +258,43 @@ interface Candidate {
 
 const textOf = (skill: GuideSkill, language: GuideLanguage) => (language === "zh" ? skill.zh : undefined) ?? skill.en;
 
-/** 每个查询词的权重：1 / (1 + log10(含该词的段落数))。只在这批段落里出现一次的词权重是 1，出现在 10 个段落里是 0.5，100 个段落里约 0.33。 */
+/** 没有命中章节时退回的内容：引言，引言为空时用摘要。 */
+const candidateFallback = (intro: Chunk | undefined, skill: GuideSkill): string => intro?.text.trim() || skill.summary;
+/** 作为结果返回的段落至少要有这么多字符；现有 skill 里除排错 skill 的引言（9 / 29 字符）外，最短的段落也有 90 字符。 */
+const MIN_CONTENT_CHARS = 40;
+
+/** 每个查询词的权重：1 / (1 + log10(含该词的段落数))。只在一个段落里出现的词权重是 1，10 个段落里是 0.5，100 个段落里约 0.33。中英文版算同一段落。 */
 function tokenWeights(scope: LowerChunk[][][], tokens: string[]): Map<string, number> {
   const weights = new Map<string, number>();
   for (const token of tokens) {
     let count = 0;
-    for (const variants of scope) for (const chunks of variants) for (const chunk of chunks) if (chunk.heading.includes(token) || chunk.text.includes(token)) count += 1;
+    for (const variants of scope) {
+      for (let index = 0; index < Math.min(...variants.map((chunks) => chunks.length)); index += 1) {
+        if (variants.some((chunks) => hasToken(chunks[index]!.heading, token) || hasToken(chunks[index]!.text, token))) count += 1;
+      }
+    }
     if (count > 0) weights.set(token, 1 / (1 + Math.log10(count)));
   }
   return weights;
 }
 
+/** 指定 skill 时只看它；否则指定主题时只看该主题的 skill 和通用 skill（总览、排错、示例），其它主题的 skill 不参与。 */
+const inScope = (skill: GuideSkill, skillName: string | undefined, topic: string | undefined): boolean =>
+  skillName ? skill.name === skillName : !topic || !skill.topic || skill.topic === topic;
+
 /**
- * 所有 skill 的段落都参与检索，topic 只用来缩小范围。中英文版的段落一一对应，
+ * 所有 skill 的段落都参与检索，skill / topic 只用来缩小范围。中英文版的段落一一对应，
  * 按任意一个语言的版本命中来挑选段落，返回的文本固定用指定语言。
  */
-function collectSkillCandidates(query: string, tokens: string[], topic: string | undefined, language: GuideLanguage): Candidate[] {
+function collectSkillCandidates(query: string, tokens: string[], skillName: string | undefined, topic: string | undefined, language: GuideLanguage): Candidate[] {
   if (OTHER_PLATFORM_TERMS.some((term) => query.includes(term))) return [];
-  // 指定主题时只看该主题的 skill 和通用 skill（总览、排错、示例），其它主题的 skill 不参与。
-  const skills = GUIDE_SKILLS.filter((skill) => !topic || !skill.topic || skill.topic === topic);
+  const skills = GUIDE_SKILLS.filter((skill) => inScope(skill, skillName, topic));
   const variantsOf = (skill: GuideSkill) => (["en", "zh"] as const).filter((variant) => variant === "en" || skill.zh).map((variant) => chunksOf(textOf(skill, variant)));
   const lowered = new Map(skills.map((skill) => [skill, variantsOf(skill).map((chunks) => chunks.map((chunk) => ({ heading: lower(chunk.heading), text: lower(chunk.text) }))) ]));
   const weights = tokenWeights([...lowered.values()], tokens);
+  // 稀有词：在这批段落里最多出现在两个段落里（weight ≥ 0.75）。段落只要命中一个就算相关，
+  // 不受「至少命中两个查询词」的限制：「边缘函数 访问 PostgreSQL」里讲 PostgreSQL 的那一节只命中这一个词。
+  const rare = tokens.filter((token) => (weights.get(token) ?? 0) >= RARE_WEIGHT);
 
   const candidates: Candidate[] = [];
   for (const skill of skills) {
@@ -280,25 +324,31 @@ function collectSkillCandidates(query: string, tokens: string[], topic: string |
         lowerVariants.map((chunks) => scoreChunk(chunks[index]!, words, skillWeights)).reduce((top, item) => (item.score > top.score ? item : top));
       const all = bestOf(tokens);
       const ownHits = own === tokens ? all.hits : Math.max(...lowerVariants.map((chunks) => scoreChunk(chunks[index]!, own, skillWeights).hits));
-      // 段落要么覆盖足够多的查询词，要么覆盖足够多的具体词（「边缘函数 EventContext」里的 EventContext）。
-      if (all.hits < minHitsForQuery(tokens.length) && ownHits < minHitsForQuery(own.length)) continue;
-      if (requireSpecific && ownHits < LONG_QUERY_HITS) continue;
+      const rareHit = rare.some((token) => lowerVariants.some((chunks) => hasToken(chunks[index]!.heading, token) || hasToken(chunks[index]!.text, token)));
+      // 段落要么命中稀有词，要么覆盖足够多的查询词或具体词（「边缘函数 EventContext」里的 EventContext）。
+      if (!rareHit && all.hits < minHitsForQuery(tokens.length) && ownHits < minHitsForQuery(own.length)) continue;
+      if (!rareHit && requireSpecific && ownHits < LONG_QUERY_HITS) continue;
       scored.push({ index, rank: all.score + boost * Math.sqrt(ownHits / coverageBase) });
     }
     const base = {
       skill,
       skillScore,
-      fallback: output[0]?.text || skill.summary,
+      fallback: candidateFallback(output[0], skill),
       language,
     };
-    // 特征词命中、但没有任何段落含查询词时，退回它的引言，排在所有段落命中之后。
-    if (scored.length === 0) {
-      if (skillScore >= skill.signals.minScore) candidates.push({ ...base, rank: Number.NEGATIVE_INFINITY, chunk: undefined });
+    // 正文太短的段落（排错 skill 只有一句话的引言）对调用方没有价值，命中了也不返回。
+    const hits = scored.filter((item) => output[item.index]!.text.trim().length >= MIN_CONTENT_CHARS);
+    // 没有可用的段落时，如果特征词命中就退回它的引言，排在所有段落命中之后；引言同样要有足够的内容。
+    if (hits.length === 0) {
+      const fallback = candidateFallback(output[0], skill);
+      if (skillScore >= skill.signals.minScore && fallback.length >= MIN_CONTENT_CHARS) {
+        candidates.push({ ...base, fallback, rank: Number.NEGATIVE_INFINITY, chunk: undefined });
+      }
       continue;
     }
-    scored.sort((a, b) => b.rank - a.rank);
+    hits.sort((a, b) => b.rank - a.rank);
     // 每个 skill 最多贡献两个段落，保证结果覆盖多个 skill。
-    for (const item of scored.slice(0, 2)) {
+    for (const item of hits.slice(0, 2)) {
       candidates.push({ ...base, rank: item.rank, chunk: output[item.index] });
     }
   }
@@ -374,10 +424,21 @@ function preferTopic(items: GuidanceItem[], topic: string): GuidanceItem[] {
 }
 
 /** 没有查到内容时告诉调用方可以读哪些全文，避免它把「没查到」当成「没有这项功能」。 */
-function noResultHint(topic: string | undefined, language: GuideLanguage): string {
-  const skills = GUIDE_SKILLS.filter((skill) => !topic || !skill.topic || skill.topic === topic);
+function noResultHint(skillName: string | undefined, topic: string | undefined, language: GuideLanguage): string {
+  const skills = GUIDE_SKILLS.filter((skill) => inScope(skill, skillName, topic));
   return `可以读取 skill 全文：${skills.map((skill) => guideResourceUri(skill.name, language)).join("，")}`;
 }
+
+/**
+ * 文档搜索对无关的问题也会返回结果：标题、片段或地址里至少要含一个查询词才算相关。
+ * 只有一个查询词时不设这道门槛，因为它可能是缩写（SSE），文档里写的是全称。
+ */
+const mentionsQuery = (item: GuidanceItem, tokens: string[]): boolean =>
+  tokens.length < 2 || tokens.some((token) => lower(`${item.title} ${item.content} ${item.sourceUrl ?? ""}`).includes(token));
+
+const ALL_SKILL_TEXT = GUIDE_SKILLS.map((skill) => lower(skill.en.content + (skill.zh?.content ?? "")));
+/** 查询里内置 skill 完全没出现过的英文产品名（claude、agents）。只看四个字母以上的英文词，中文查询里的专有名词无法这样判断。 */
+const unknownNames = (tokens: string[]): string[] => tokens.filter((token) => /^[a-z]{4,}$/.test(token) && !ALL_SKILL_TEXT.some((text) => text.includes(token)));
 
 export async function searchGuidance(input: GuidanceInput, deps: GuidanceDeps = {}): Promise<GuidanceResult> {
   const query = input.query.trim();
@@ -386,13 +447,15 @@ export async function searchGuidance(input: GuidanceInput, deps: GuidanceDeps = 
   const language = input.language ?? (CJK_RE.test(query) ? "zh" : "en");
   const warnings: string[] = [];
 
-  const candidates = collectSkillCandidates(lower(query), tokens, input.topic, language).sort(
+  const candidates = collectSkillCandidates(lower(query), tokens, input.skill, input.topic, language).sort(
     (a, b) => b.rank - a.rank || b.skillScore - a.skillScore || b.skill.priority - a.skill.priority || a.skill.name.localeCompare(b.skill.name),
   );
 
   let items: GuidanceItem[] = [];
   let truncated = false;
   let used = 0;
+  // 真正命中了章节的条数；只退回引言的条目不算，这种结果不足以回答问题。
+  let matched = 0;
   for (const candidate of candidates) {
     const room = MAX_TOTAL_CHARS - used;
     // 条数到上限，或剩余预算放不下一条有意义的内容：后面的候选都算被截断。
@@ -404,6 +467,7 @@ export async function searchGuidance(input: GuidanceInput, deps: GuidanceDeps = 
     const content = candidate.chunk?.text || candidate.fallback;
     const piece = clip(content, Math.min(MAX_ITEM_CHARS, room), "完整内容请通过 resourceUri 读取");
     truncated = truncated || piece.truncated;
+    if (candidate.chunk) matched += 1;
     items.push({
       source: "skill",
       skill: skill.name,
@@ -417,29 +481,28 @@ export async function searchGuidance(input: GuidanceInput, deps: GuidanceDeps = 
     used += piece.text.length;
   }
 
-  // skill 没有可用的结果时才去搜官方文档；文档搜索失败不影响本次调用，只给出提示。
+  // skill 没有命中任何章节，或查询里有内置 skill 完全没出现过的产品名时，去搜官方文档；文档搜索失败不影响本次调用，只给出提示。
   let docsError: string | undefined;
-  if (items.length === 0 && deps.docsApiBase && deps.fetchFn) {
+  const unknown = unknownNames(tokens);
+  if ((matched === 0 || unknown.length > 0) && deps.docsApiBase && deps.fetchFn) {
     let fetched: GuidanceItem[] = [];
     try {
-      fetched = await searchDocs(query, language, input.topic ? Math.min(limit * 3, MAX_ITEMS * 3) : limit, { docsApiBase: deps.docsApiBase, fetchFn: deps.fetchFn });
+      fetched = (await searchDocs(query, language, input.topic ? Math.min(limit * 3, MAX_ITEMS * 3) : limit, { docsApiBase: deps.docsApiBase, fetchFn: deps.fetchFn })).filter((item) => mentionsQuery(item, tokens));
       if (input.topic) fetched = preferTopic(fetched, input.topic);
     } catch (error) {
       docsError = error instanceof DocsSearchError ? error.message : "未知错误";
     }
-    for (const item of fetched.slice(0, limit)) {
-      const piece = clip(item.content, MAX_ITEM_CHARS, "完整内容请打开 sourceUrl 查看");
-      truncated = truncated || piece.truncated;
-      items.push({ ...item, content: piece.text });
-    }
-    truncated = truncated || fetched.length > limit;
-    if (items.length > 0 && input.topic) {
+    // 查询里有 skill 没有的产品名时，skill 的结果多半只是沾边（「Claude Agent SDK」命中只含 sdk 的段落），文档结果排在前面。
+    const docsItems = fetched.slice(0, unknown.length > 0 ? limit : Math.max(limit - items.length, 0)).map((item) => ({ ...item, content: clip(item.content, MAX_ITEM_CHARS, "完整内容请打开 sourceUrl 查看").text }));
+    truncated = truncated || fetched.length > docsItems.length || items.length + docsItems.length > limit;
+    items = unknown.length > 0 ? [...docsItems, ...items].slice(0, limit) : [...items, ...docsItems];
+    if (docsItems.length > 0 && input.topic) {
       warnings.push(`官方文档搜索不支持按主题过滤，以下文档结果不一定属于主题「${input.topic}」；标题或地址含该主题的条目已排在前面。`);
     }
   }
 
   if (items.length === 0) {
-    warnings.push(docsError ? `官方文档搜索没有成功（${docsError}），本次没有找到相关内容。${noResultHint(input.topic, language)}` : `本次没有找到相关内容。${noResultHint(input.topic, language)}`);
+    warnings.push(docsError ? `官方文档搜索没有成功（${docsError}），本次没有找到相关内容。${noResultHint(input.skill, input.topic, language)}` : `本次没有找到相关内容。${noResultHint(input.skill, input.topic, language)}`);
   }
 
   return { items, truncated, source: items.length ? items[0]!.source : null, warnings };
@@ -458,7 +521,8 @@ export function registerGuidanceResources(server: McpServer): void {
         {
           title: `${title(skill.summary)}${isZh ? "（中文版）" : ""}`,
           mimeType: "text/markdown",
-          description: `官方 skill「${skill.name}」的${isZh ? "中文版" : ""}完整内容。`,
+          // 资源列表里只有标题和描述可看，描述带上摘要和主题，调用方才能判断该读哪个 skill 的全文。
+          description: `官方 skill「${skill.name}」${isZh ? "中文版" : ""}的完整内容${skill.topic ? `，主题 ${skill.topic}` : ""}：${skill.summary}`,
         },
         async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: textOf(skill, language).content }] }),
       );
