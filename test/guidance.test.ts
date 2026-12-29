@@ -283,6 +283,14 @@ describe("search_guidance：skill 检索", () => {
     }
   });
 
+  it("「怎么开发」里的「开发」不是要查的内容：不会因此排到「本地开发」章节", async () => {
+    const edge = await searchGuidance({ query: "边缘函数怎么开发" });
+    expect(edge.items[0]).toMatchObject({ skill: "edge-functions" });
+    const node = await searchGuidance({ query: "Node.js 云函数怎么开发" });
+    expect(node.items[0]).toMatchObject({ skill: "node-functions" });
+    expect(node.items[0]!.title).not.toBe("本地开发");
+  });
+
   it("limit 限制条数，被丢掉的候选记为 truncated", async () => {
     const full = await searchGuidance({ query: KV_QUERY });
     expect(full.items.length).toBeGreaterThan(1);
@@ -418,6 +426,19 @@ describe("search_guidance：文档兜底", () => {
     const hit = docsFetch(() => docsOk([entry("https://pages.edgeone.ai/document/kv", "kv 片段")]));
     await searchGuidance({ query: KV_QUERY }, { docsApiBase: DOCS_URL, fetchFn: hit.fetchFn });
     expect(hit.calls).toHaveLength(0);
+  });
+
+  it("查询里有内置 skill 没有的产品名时，即使 skill 有沾边的命中也查文档，文档结果排在前面", async () => {
+    // 「Claude Agent SDK」会命中只含 sdk 的段落（PostgreSQL 的 SDK 文档链接），和 Claude 无关；没有这道规则时文档兜底会被跳过。
+    const docs = docsFetch(() => docsOk([entry("https://pages.edgeone.ai/document/claude-agent", "Claude Agent SDK 片段", "Claude Agent SDK")]));
+    const result = await searchGuidance({ query: "Claude Agent SDK", language: "zh" }, { docsApiBase: DOCS_URL, fetchFn: docs.fetchFn });
+    expect(docs.calls).toHaveLength(1);
+    expect(result.items[0]).toMatchObject({ source: "docs", title: "Claude Agent SDK" });
+    expect(result.items.slice(1).some((item) => item.source === "skill")).toBe(true);
+    expect(result.items.length).toBeLessThanOrEqual(5);
+
+    // 没有配置文档入口时照常只返回 skill 的结果。
+    expect((await searchGuidance({ query: "Claude Agent SDK", language: "zh" })).items.every((item) => item.source === "skill")).toBe(true);
   });
 
   it.each([

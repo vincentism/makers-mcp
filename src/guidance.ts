@@ -133,7 +133,7 @@ const MIN_ITEM_CHARS = 500;
  */
 const CJK_STOPWORDS = new Set([
   "怎么", "怎样", "如何", "什么", "为什么", "为何", "哪些", "哪个", "能否", "可以", "是否", "一下", "一个", "这个", "那个", "时候", "应该", "进行", "帮我", "请问",
-  "访问", "使用", "调用", "创建", "添加", "删除", "修改", "查看", "获取", "读取", "写入", "实现", "处理", "支持",
+  "访问", "使用", "调用", "创建", "添加", "删除", "修改", "查看", "获取", "读取", "写入", "实现", "处理", "支持", "开发",
 ]);
 const CJK_STOPWORD_RE = new RegExp([...CJK_STOPWORDS].join("|"), "g");
 /** 文档结果只接受官方文档站的文档页；博客、解决方案等即使出现在结果里也不返回。 */
@@ -436,6 +436,10 @@ function noResultHint(skillName: string | undefined, topic: string | undefined, 
 const mentionsQuery = (item: GuidanceItem, tokens: string[]): boolean =>
   tokens.length < 2 || tokens.some((token) => lower(`${item.title} ${item.content} ${item.sourceUrl ?? ""}`).includes(token));
 
+const ALL_SKILL_TEXT = GUIDE_SKILLS.map((skill) => lower(skill.en.content + (skill.zh?.content ?? "")));
+/** 查询里内置 skill 完全没出现过的英文产品名（claude、agents）。只看四个字母以上的英文词，中文查询里的专有名词无法这样判断。 */
+const unknownNames = (tokens: string[]): string[] => tokens.filter((token) => /^[a-z]{4,}$/.test(token) && !ALL_SKILL_TEXT.some((text) => text.includes(token)));
+
 export async function searchGuidance(input: GuidanceInput, deps: GuidanceDeps = {}): Promise<GuidanceResult> {
   const query = input.query.trim();
   const limit = Math.min(Math.max(input.limit ?? DEFAULT_LIMIT, 1), MAX_ITEMS);
@@ -477,9 +481,10 @@ export async function searchGuidance(input: GuidanceInput, deps: GuidanceDeps = 
     used += piece.text.length;
   }
 
-  // skill 没有命中任何章节时才去搜官方文档，排在退回引言的 skill 条目之后；文档搜索失败不影响本次调用，只给出提示。
+  // skill 没有命中任何章节，或查询里有内置 skill 完全没出现过的产品名时，去搜官方文档；文档搜索失败不影响本次调用，只给出提示。
   let docsError: string | undefined;
-  if (matched === 0 && deps.docsApiBase && deps.fetchFn) {
+  const unknown = unknownNames(tokens);
+  if ((matched === 0 || unknown.length > 0) && deps.docsApiBase && deps.fetchFn) {
     let fetched: GuidanceItem[] = [];
     try {
       fetched = (await searchDocs(query, language, input.topic ? Math.min(limit * 3, MAX_ITEMS * 3) : limit, { docsApiBase: deps.docsApiBase, fetchFn: deps.fetchFn })).filter((item) => mentionsQuery(item, tokens));
@@ -487,13 +492,10 @@ export async function searchGuidance(input: GuidanceInput, deps: GuidanceDeps = 
     } catch (error) {
       docsError = error instanceof DocsSearchError ? error.message : "未知错误";
     }
-    const docsItems = fetched.slice(0, Math.max(limit - items.length, 0));
-    for (const item of docsItems) {
-      const piece = clip(item.content, MAX_ITEM_CHARS, "完整内容请打开 sourceUrl 查看");
-      truncated = truncated || piece.truncated;
-      items.push({ ...item, content: piece.text });
-    }
-    truncated = truncated || fetched.length > docsItems.length;
+    // 查询里有 skill 没有的产品名时，skill 的结果多半只是沾边（「Claude Agent SDK」命中只含 sdk 的段落），文档结果排在前面。
+    const docsItems = fetched.slice(0, unknown.length > 0 ? limit : Math.max(limit - items.length, 0)).map((item) => ({ ...item, content: clip(item.content, MAX_ITEM_CHARS, "完整内容请打开 sourceUrl 查看").text }));
+    truncated = truncated || fetched.length > docsItems.length || items.length + docsItems.length > limit;
+    items = unknown.length > 0 ? [...docsItems, ...items].slice(0, limit) : [...items, ...docsItems];
     if (docsItems.length > 0 && input.topic) {
       warnings.push(`官方文档搜索不支持按主题过滤，以下文档结果不一定属于主题「${input.topic}」；标题或地址含该主题的条目已排在前面。`);
     }
